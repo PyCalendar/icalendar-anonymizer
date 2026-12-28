@@ -11,6 +11,13 @@ connects. This module closes that gap: it resolves each hostname once,
 validates every address that comes back, and pins the connection to one
 of them through a custom transport. DNS is never resolved a second time
 after validation.
+
+Cloudflare Workers has no DNS resolution or sockets for Python, so there
+each hop goes through Cloudflare's own ``fetch`` instead. Cloudflare
+refuses connections to private, loopback and link-local addresses itself,
+checked against the address it actually connects to, and refuses IP
+literals outright. The URL checks, the redirect cap and the size cap
+still run on every hop here.
 """
 
 import asyncio
@@ -21,7 +28,21 @@ import httpcore
 import httpx
 from fastapi import HTTPException
 
+from icalendar_anonymizer.webapp._runtime import on_cloudflare_workers
+
 MAX_REDIRECTS = 10
+
+# Cloudflare's fetch hands back the body already decompressed, so these
+# headers no longer describe it and would make httpx decode it again
+_DECODED_BODY_HEADERS = frozenset({"content-encoding", "content-length", "transfer-encoding"})
+
+
+class FetchLimitError(HTTPException):
+    """A fetch stopped by one of our own limits, the timeout or the size cap.
+
+    Its detail names only that configured limit, never the URL or its host,
+    so it is safe to return where the URL must stay hidden.
+    """
 
 
 def is_private_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -216,6 +237,84 @@ class _PinnedTransport(httpx.AsyncHTTPTransport):
         self._pool._network_backend = _PinnedNetworkBackend(pinned_ip)  # noqa: SLF001
 
 
+async def _send_pinned(
+    url: str,
+    *,
+    headers: dict[str, str] | None,
+    timeout: float,  # noqa: ASYNC109 -- passed through to httpx.AsyncClient
+) -> httpx.Response:
+    """Send one GET without following redirects, connecting to a pinned, validated address.
+
+    Args:
+        url: The URL to fetch, already checked by `validate_url_shape`
+        headers: Headers to send, or None
+        timeout: Request timeout in seconds
+
+    Returns:
+        The response, which may be a redirect
+
+    Raises:
+        HTTPException: If any address the hostname resolves to is unsafe
+        httpx.RequestError: Propagated from the underlying request
+    """
+    pinned_ip = await pick_validated_ip(httpx.URL(url).host)
+    transport = _PinnedTransport(pinned_ip=str(pinned_ip))
+    async with httpx.AsyncClient(
+        transport=transport, follow_redirects=False, timeout=timeout
+    ) as client:
+        return await client.get(url, headers=headers)
+
+
+async def _send_through_workers_fetch(
+    url: str,
+    *,
+    headers: dict[str, str] | None,
+    timeout: float,  # noqa: ASYNC109 -- an overall deadline for this one request
+) -> httpx.Response:
+    """Send one GET through Cloudflare's ``fetch`` without following redirects.
+
+    The result is wrapped as an `httpx.Response`, and failures are raised
+    as httpx's own exceptions, so callers handle both paths the same way.
+
+    Args:
+        url: The URL to fetch, already checked by `validate_url_shape`
+        headers: Headers to send, or None
+        timeout: Deadline in seconds for the request and its body
+
+    Returns:
+        The response, which may be a redirect
+
+    Raises:
+        httpx.TimeoutException: If the deadline passes
+        httpx.RequestError: If Cloudflare's fetch fails
+    """
+    from workers import fetch  # only importable in the Workers runtime
+
+    request = httpx.Request("GET", url, headers=headers)
+
+    async def send() -> tuple[int, list[tuple[str, str]], bytes]:
+        response = await fetch(url, method="GET", headers=headers or {}, redirect="manual")
+        return response.status, list(response.headers.items()), await response.bytes()
+
+    try:
+        status, response_headers, content = await asyncio.wait_for(send(), timeout)
+    except TimeoutError as e:
+        raise httpx.ReadTimeout("Request timed out", request=request) from e
+    except OSError as e:
+        raise httpx.ConnectError(str(e), request=request) from e
+
+    return httpx.Response(
+        status,
+        headers=[
+            (name, value)
+            for name, value in response_headers
+            if name.lower() not in _DECODED_BODY_HEADERS
+        ],
+        content=content,
+        request=request,
+    )
+
+
 def _origin(url: str) -> tuple[str, str | None, int | None]:
     """Return a URL's (scheme, host, port) for same-origin comparisons.
 
@@ -243,7 +342,9 @@ async def fetch_with_pinned_redirects(
 
     Each hop is validated and resolved independently, and the resolved
     address is pinned for that hop's connection. DNS is never resolved
-    again between validation and connection.
+    again between validation and connection. On Cloudflare Workers, each
+    hop goes through Cloudflare's ``fetch`` instead, which refuses private
+    targets itself (see the module docstring).
 
     Args:
         url: The URL to fetch
@@ -259,18 +360,18 @@ async def fetch_with_pinned_redirects(
         The final, non-redirect response
 
     Raises:
-        HTTPException: If a hop is blocked, redirects exceed the limit, or
-            the response exceeds `max_response_size`
+        FetchLimitError: If the response exceeds `max_response_size`
+        HTTPException: If a hop is blocked or redirects exceed the limit
         httpx.HTTPStatusError: Propagated from the underlying request
         httpx.TimeoutException: Propagated from the underlying request
         httpx.RequestError: Propagated from the underlying request
     """
+    send = _send_through_workers_fetch if on_cloudflare_workers() else _send_pinned
     current_url = url
     original_origin = None
 
     for _ in range(MAX_REDIRECTS):
-        hostname = validate_url_shape(current_url)
-        pinned_ip = await pick_validated_ip(hostname)
+        validate_url_shape(current_url)
 
         current_origin = _origin(current_url)
         if original_origin is None:
@@ -278,11 +379,7 @@ async def fetch_with_pinned_redirects(
 
         request_headers = headers if headers and current_origin == original_origin else None
 
-        transport = _PinnedTransport(pinned_ip=str(pinned_ip))
-        async with httpx.AsyncClient(
-            transport=transport, follow_redirects=False, timeout=timeout
-        ) as client:
-            response = await client.get(current_url, headers=request_headers)
+        response = await send(current_url, headers=request_headers, timeout=timeout)
 
         if response.is_redirect:
             location = response.headers.get("location")
@@ -297,7 +394,7 @@ async def fetch_with_pinned_redirects(
             continue
 
         if len(response.content) > max_response_size:
-            raise HTTPException(
+            raise FetchLimitError(
                 status_code=413,
                 detail=f"Response too large (max {max_response_size} bytes)",
             )

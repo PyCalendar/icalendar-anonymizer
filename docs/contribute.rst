@@ -326,7 +326,7 @@ It is enforced by Ruff.
 Documentation style guidelines
 ==============================
 
-This section describes the guidelines for writing documentation for icalendar-anonymizer. 
+This section describes the guidelines for writing documentation for icalendar-anonymizer.
 
 API documentation
 -----------------
@@ -358,7 +358,7 @@ This allows examples to be automatically tested for correctness.
 Pull request process
 ====================
 
-This section describes the guidelines for working with pull requests for icalendar-anonymizer. 
+This section describes the guidelines for working with pull requests for icalendar-anonymizer.
 
 Requirements
 ------------
@@ -491,7 +491,10 @@ This section is for contributors working on that deployment path.
 It's not required knowledge for the library, CLI, or self-hosted web service.
 
 :file:`worker.py` at the repository root is the Workers entry point (:file:`wrangler.jsonc`'s ``main``).
-Before importing the FastAPI app, it sets ``CLOUDFLARE_WORKERS=true`` in the environment.
+It only re-exports the worker class from :file:`src/icalendar_anonymizer/worker.py`, where the tests cover it.
+Before importing the FastAPI app, that module sets ``CLOUDFLARE_WORKERS=true`` in the environment.
+It imports the app at module level, so the snapshot Workers takes at deploy time includes it.
+Workers rejects any randomness while it takes that snapshot.
 :file:`src/icalendar_anonymizer/webapp/main.py` reads that variable at import time and at request time to:
 
 -   Mount ``icalendar_anonymizer.webapp.r2.WorkersR2Client`` instead of the in-memory ``MockR2Client`` used everywhere else
@@ -502,11 +505,15 @@ Before importing the FastAPI app, it sets ``CLOUDFLARE_WORKERS=true`` in the env
 
 :file:`build.sh` prepares a deployable tree before ``wrangler deploy`` runs: it copies the package into ``python_modules/`` (Workers' Pyodide runtime imports it from there) and copies the static frontend into ``src/icalendar_anonymizer/webapp/assets/`` (the directory :file:`wrangler.jsonc`'s ``assets.directory`` points at).
 The ``cloudflare-deploy.yml`` GitHub Actions workflow runs this on every ``v*`` tag push, or manually via ``workflow_dispatch``.
+It pins the Wrangler and ``workers-py`` versions in its ``env`` block.
+To upgrade them, run ``wrangler dev`` locally with the new versions first, then update both pins.
+The app's own dependencies aren't pinned: each deploy installs the newest releases within their version ranges.
+The one exception is FastAPI, capped below 0.142 by ``WORKERS_FASTAPI_CAP``, because 0.142 added an OpenTelemetry dependency that generates a random ID on import.
 
 Get help
 ========
 
--   Check the `Issue Tracker <https://github.com/pycalendar/icalendar-anonymizer/issues>`_
+-   Check the `Issue Tracker <https://github.com/PyCalendar/icalendar-anonymizer/issues>`_
 -   Open a new issue for bugs or feature requests
 -   For major changes, open an issue for discussion before starting work
 

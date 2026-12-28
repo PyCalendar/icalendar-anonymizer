@@ -3,9 +3,17 @@
 
 """Tests for R2 storage functionality."""
 
+from datetime import UTC, datetime
+
 import pytest
 
-from icalendar_anonymizer.webapp.r2 import MockR2Client, generate_share_id, generate_unique_id
+from icalendar_anonymizer.webapp.r2 import (
+    MockR2Client,
+    StoredObject,
+    WorkersR2Client,
+    generate_share_id,
+    generate_unique_id,
+)
 
 
 class TestMockR2Client:
@@ -13,13 +21,16 @@ class TestMockR2Client:
 
     @pytest.mark.asyncio
     async def test_put_and_get(self):
-        """Test storing and retrieving data."""
+        """Test storing and retrieving data, stamped with the time it was stored."""
         client = MockR2Client()
 
+        before = datetime.now(UTC)
         await client.put("test-key", b"test-data")
-        data = await client.get("test-key")
+        after = datetime.now(UTC)
+        stored = await client.get("test-key")
 
-        assert data == b"test-data"
+        assert stored.data == b"test-data"
+        assert before <= stored.uploaded <= after
 
     @pytest.mark.asyncio
     async def test_get_nonexistent_key(self):
@@ -50,8 +61,8 @@ class TestMockR2Client:
         await client.put("key1", b"data1")
         await client.put("key2", b"data2")
 
-        assert await client.get("key1") == b"data1"
-        assert await client.get("key2") == b"data2"
+        assert (await client.get("key1")).data == b"data1"
+        assert (await client.get("key2")).data == b"data2"
 
     @pytest.mark.asyncio
     async def test_overwrite_key(self):
@@ -61,7 +72,58 @@ class TestMockR2Client:
         await client.put("key", b"original")
         await client.put("key", b"updated")
 
-        assert await client.get("key") == b"updated"
+        assert (await client.get("key")).data == b"updated"
+
+
+class _FakeR2Object:
+    """An R2 object as the Workers Python SDK hands it over."""
+
+    def __init__(self, data: bytes, uploaded: datetime):
+        self._data = data
+        # The SDK converts the Date to a naive datetime in the runtime's local time
+        self.uploaded = datetime.fromtimestamp(uploaded.timestamp())  # noqa: DTZ006
+
+    async def arrayBuffer(self) -> memoryview:
+        return memoryview(self._data)
+
+
+class _FakeBucket:
+    """An R2 bucket binding as the SDK wraps it: a missing key comes back as None."""
+
+    def __init__(self, objects: dict):
+        self._objects = objects
+
+    async def get(self, key: str):
+        return self._objects.get(key)
+
+    async def head(self, key: str):
+        return self._objects.get(key)
+
+
+class TestWorkersR2Client:
+    """Tests for WorkersR2Client against a fake R2 binding."""
+
+    @pytest.mark.asyncio
+    async def test_get_reads_upload_time_from_r2(self):
+        """The upload time comes from R2's own ``uploaded`` Date, in UTC."""
+        uploaded = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
+        bucket = _FakeBucket({"abc": _FakeR2Object(b"data", uploaded)})
+
+        stored = await WorkersR2Client(bucket).get("abc")
+
+        assert stored == StoredObject(data=b"data", uploaded=uploaded)
+
+    @pytest.mark.asyncio
+    async def test_get_missing_key_returns_none(self):
+        """A missing key reads back as None."""
+        assert await WorkersR2Client(_FakeBucket({})).get("missing") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("key", "expected"), [("abc", True), ("missing", False)])
+    async def test_exists(self, key, expected):
+        """``exists`` is true only for a key R2 holds."""
+        bucket = _FakeBucket({"abc": _FakeR2Object(b"data", datetime.now(UTC))})
+        assert await WorkersR2Client(bucket).exists(key) is expected
 
 
 class TestShareID:

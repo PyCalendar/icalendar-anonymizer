@@ -39,38 +39,38 @@ class TestWorkerModule:
 
     @pytest.mark.asyncio
     async def test_worker_fetch_method(self):
-        """Test worker fetch method integrates with asgi.fetch."""
+        """fetch hands the FastAPI app, the request and the env to asgi.fetch."""
         import sys
+
+        from icalendar_anonymizer.webapp.main import app
+        from icalendar_anonymizer.worker import Default
+
+        mock_asgi = AsyncMock()
+        mock_asgi.fetch = AsyncMock(return_value="test_response")
+
+        # asgi is imported inside fetch, so patch it in sys.modules
+        with patch.dict(sys.modules, {"asgi": mock_asgi}):
+            worker = Default()
+            worker.env = "test_env"
+            result = await worker.fetch("test_request")
+
+        mock_asgi.fetch.assert_called_once_with(app, "test_request", "test_env")
+        assert result == "test_response"
+
+    @pytest.mark.asyncio
+    async def test_worker_fetch_copies_fernet_key(self, monkeypatch):
+        """fetch copies the FERNET_KEY secret from the Workers env into os.environ."""
+        import os
+        import sys
+        from types import SimpleNamespace
 
         from icalendar_anonymizer.worker import Default
 
-        # Create a mock response
-        mock_response = "test_response"
-        mock_request = "test_request"
-
-        # Create mock asgi module with fetch
+        monkeypatch.delenv("FERNET_KEY", raising=False)
         mock_asgi = AsyncMock()
-        mock_asgi.fetch = AsyncMock(return_value=mock_response)
-
-        # Patch asgi in sys.modules (since it's imported inside fetch method)
         with patch.dict(sys.modules, {"asgi": mock_asgi}):
-            # Create worker instance and call fetch
             worker = Default()
-            worker.env = "test_env"  # Mock the env attribute
-            result = await worker.fetch(mock_request)
+            worker.env = SimpleNamespace(FERNET_KEY="test-key")
+            await worker.fetch("test_request")
 
-            # Verify asgi.fetch was called with app, request, and env
-            mock_asgi.fetch.assert_called_once()
-            call_args = mock_asgi.fetch.call_args[0]
-            assert call_args[1] == mock_request  # Second arg is request
-            assert call_args[2] == "test_env"  # Third arg is env
-
-            # Verify result
-            assert result == mock_response
-
-    def test_worker_imports_fastapi_app(self):
-        """Test worker module imports the FastAPI app."""
-        from icalendar_anonymizer.worker import app
-
-        assert app is not None
-        assert app.__class__.__name__ == "FastAPI"
+        assert os.environ["FERNET_KEY"] == "test-key"

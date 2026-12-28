@@ -5,7 +5,7 @@
 
 from fastapi.testclient import TestClient
 
-from icalendar_anonymizer.webapp.main import app
+from icalendar_anonymizer.webapp.main import INVALID_ICS_DETAIL, app
 
 client = TestClient(app)
 
@@ -63,7 +63,7 @@ class TestAnonymizedGetEndpoint:
         response = client.get("/anonymized", params={"ics": INVALID_ICS})
 
         assert response.status_code == 400
-        assert "Invalid ICS format" in response.json()["detail"]
+        assert response.json()["detail"] == INVALID_ICS_DETAIL
 
 
 class TestAnonymizedPostEndpoint:
@@ -132,18 +132,7 @@ class TestAnonymizedPostEndpoint:
         )
 
         assert response.status_code == 400
-        assert "invalid ics format" in response.json()["detail"].lower()
-
-    def test_post_invalid_ics(self):
-        """Test POST with invalid ICS returns 400."""
-        response = client.post(
-            "/anonymized",
-            content=INVALID_ICS.encode("utf-8"),
-            headers={"Content-Type": "text/plain"},
-        )
-
-        assert response.status_code == 400
-        assert "Invalid ICS format" in response.json()["detail"]
+        assert response.json()["detail"] == INVALID_ICS_DETAIL
 
 
 class TestAnonymizedResponseFormat:

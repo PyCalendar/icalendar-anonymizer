@@ -129,11 +129,11 @@ version-file = "src/icalendar_anonymizer/_version.py"
 [tool.hatch.metadata.hooks.vcs.urls]
 Homepage = "https://docs.icalendar-anonymizer.com"
 Documentation = "https://docs.icalendar-anonymizer.com"
-Repository = "https://github.com/pycalendar/icalendar-anonymizer"
+Repository = "https://github.com/PyCalendar/icalendar-anonymizer"
 Changelog = "https://docs.icalendar-anonymizer.com/stable/changelog.html"
-Issues = "https://github.com/pycalendar/icalendar-anonymizer/issues"
-Discussions = "https://github.com/pycalendar/icalendar-anonymizer/discussions"
-source_archive = "https://github.com/pycalendar/icalendar-anonymizer/archive/{commit_hash}.zip"
+Issues = "https://github.com/PyCalendar/icalendar-anonymizer/issues"
+Discussions = "https://github.com/PyCalendar/icalendar-anonymizer/discussions"
+source_archive = "https://github.com/PyCalendar/icalendar-anonymizer/archive/{commit_hash}.zip"
 
 [tool.hatch.metadata]
 allow-direct-references = true
@@ -141,7 +141,7 @@ allow-direct-references = true
 [tool.towncrier]
 directory = "news/"
 filename = "CHANGES.rst"
-issue_format = "`#{issue} <https://github.com/pycalendar/icalendar-anonymizer/issues/{issue}>`_"
+issue_format = "`#{issue} <https://github.com/PyCalendar/icalendar-anonymizer/issues/{issue}>`_"
 start_string = ".. towncrier release notes start\n"
 title_format = "{version} ({project_date})"
 underlines = ["-", "~", "`"]

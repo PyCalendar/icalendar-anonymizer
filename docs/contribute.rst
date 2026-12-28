@@ -326,7 +326,7 @@ It is enforced by Ruff.
 Documentation style guidelines
 ==============================
 
-This section describes the guidelines for writing documentation for icalendar-anonymizer. 
+This section describes the guidelines for writing documentation for icalendar-anonymizer.
 
 API documentation
 -----------------
@@ -358,7 +358,7 @@ This allows examples to be automatically tested for correctness.
 Pull request process
 ====================
 
-This section describes the guidelines for working with pull requests for icalendar-anonymizer. 
+This section describes the guidelines for working with pull requests for icalendar-anonymizer.
 
 Requirements
 ------------
@@ -506,7 +506,7 @@ The ``cloudflare-deploy.yml`` GitHub Actions workflow runs this on every ``v*`` 
 Get help
 ========
 
--   Check the `Issue Tracker <https://github.com/pycalendar/icalendar-anonymizer/issues>`_
+-   Check the `Issue Tracker <https://github.com/PyCalendar/icalendar-anonymizer/issues>`_
 -   Open a new issue for bugs or feature requests
 -   For major changes, open an issue for discussion before starting work
 

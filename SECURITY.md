@@ -7,7 +7,7 @@
 
 Report vulnerabilities privately via one of:
 
-- [GitHub Security Advisories](https://github.com/pycalendar/icalendar-anonymizer/security/advisories/new) (preferred)
+- [GitHub Security Advisories](https://github.com/PyCalendar/icalendar-anonymizer/security/advisories/new) (preferred)
 - Email: team@pycal.org
 
 Please do not open public issues for security reports.
@@ -24,5 +24,5 @@ After a report is verified and fixed:
 
 - We publish a GitHub Security Advisory, which is submitted to the CVE List and the [GitHub Advisory Database](https://github.com/advisories).
 - We release a bug-fix version.
-- We announce the fix in the [change log](https://github.com/pycalendar/icalendar-anonymizer/blob/main/CHANGES.rst) and GitHub release notes.
+- We announce the fix in the [change log](https://github.com/PyCalendar/icalendar-anonymizer/blob/main/CHANGES.rst) and GitHub release notes.
 - We credit the reporter in the advisory (unless they prefer to remain anonymous).

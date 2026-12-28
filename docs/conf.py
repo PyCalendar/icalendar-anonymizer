@@ -24,7 +24,7 @@ extensions = [
 ]
 
 # sphinx_issues configuration
-issues_github_path = "pycalendar/icalendar-anonymizer"
+issues_github_path = "PyCalendar/icalendar-anonymizer"
 
 # Theme configuration
 html_theme = "pydata_sphinx_theme"
@@ -32,7 +32,7 @@ html_theme_options = {
     "icon_links": [
         {
             "name": "GitHub",
-            "url": "https://github.com/pycalendar/icalendar-anonymizer",
+            "url": "https://github.com/PyCalendar/icalendar-anonymizer",
             "icon": "fa-brands fa-square-github",
             "type": "fontawesome",
             "attributes": {"target": "_blank", "rel": "noopener me"},
@@ -58,7 +58,7 @@ html_theme_options = {
 }
 
 html_context = {
-    "github_user": "pycalendar",
+    "github_user": "PyCalendar",
     "github_repo": "icalendar-anonymizer",
     "github_version": "main",
     "doc_path": "docs",
@@ -88,7 +88,7 @@ linkcheck_ignore = [
     r"http://localhost",
     # Ignore pages that require authentication
     r"https://calendar.google.com/",
-    r"https://github.com/pycalendar/icalendar-anonymizer/fork",
+    r"https://github.com/PyCalendar/icalendar-anonymizer/fork",
     # Ignore specific anchors that exist, but can't be found
     r"https://github.com/sloria/sphinx-issues#usage-inside-the-documentation",
 ]

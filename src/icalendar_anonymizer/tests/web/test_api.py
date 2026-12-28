@@ -10,7 +10,13 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from icalendar_anonymizer.webapp.main import _credentials_to_header, app
+from icalendar_anonymizer.webapp import main
+from icalendar_anonymizer.webapp.main import (
+    ANONYMIZATION_FAILED_DETAIL,
+    INVALID_ICS_DETAIL,
+    _credentials_to_header,
+    app,
+)
 
 client = TestClient(app)
 
@@ -83,13 +89,6 @@ class TestAnonymizeEndpoint:
         assert response.status_code == 400
         assert "empty" in response.json()["detail"].lower()
 
-    def test_anonymize_invalid_ics(self):
-        """Test error handling for invalid ICS format."""
-        response = client.post("/anonymize", json={"ics": INVALID_ICS})
-
-        assert response.status_code == 400
-        assert "invalid" in response.json()["detail"].lower()
-
     def test_anonymize_whitespace_only(self):
         """Test error handling for whitespace-only input."""
         response = client.post("/anonymize", json={"ics": "   \n  \t  "})
@@ -126,16 +125,6 @@ class TestUploadEndpoint:
 
         assert response.status_code == 400
         assert "empty" in response.json()["detail"].lower()
-
-    def test_upload_invalid_file(self):
-        """Test error handling for invalid ICS file upload."""
-        file_content = INVALID_ICS.encode("utf-8")
-        files = {"file": ("invalid.ics", io.BytesIO(file_content), "text/calendar")}
-
-        response = client.post("/upload", files=files)
-
-        assert response.status_code == 400
-        assert "invalid" in response.json()["detail"].lower()
 
     def test_upload_large_file(self):
         """Test error handling for file exceeding size limit."""
@@ -338,7 +327,7 @@ class TestFetchEndpoint:
         response = client.get(f"/fetch?url={test_url}")
 
         assert response.status_code == 400
-        assert "invalid" in response.json()["detail"].lower()
+        assert response.json()["detail"] == INVALID_ICS_DETAIL
 
     def test_fetch_large_response(self, httpx_mock):
         """Test handling of response exceeding size limit."""
@@ -872,3 +861,45 @@ class TestUploadWithConfig:
         content = response.content.decode()
         assert "Test Event" not in content
         assert "Test description" not in content
+
+
+# A personal string on a line the parser rejects, the kind of line an error used to quote
+PERSONAL_STRING = "Jane Secretname"
+MALFORMED_ICS_WITH_PERSONAL_DATA = f"""BEGIN:VCALENDAR
+{PERSONAL_STRING}, Keizersgracht 12
+END:VCALENDAR
+"""
+
+
+def _post_calendar(endpoint: str, ics: str) -> httpx.Response:
+    """Send calendar text to an input endpoint in the shape that endpoint takes."""
+    if endpoint in {"/upload", "/share"}:
+        files = {"file": ("calendar.ics", io.BytesIO(ics.encode()), "text/calendar")}
+        return client.post(endpoint, files=files)
+    if endpoint == "/anonymized":
+        return client.post(endpoint, content=ics.encode(), headers={"Content-Type": "text/plain"})
+    return client.post(endpoint, json={"ics": ics})
+
+
+@pytest.mark.parametrize("endpoint", ["/anonymize", "/upload", "/anonymized", "/share"])
+class TestErrorsDoNotEchoInput:
+    """Error details never quote the calendar, which holds the data being removed."""
+
+    def test_parse_error_detail_is_fixed(self, endpoint):
+        response = _post_calendar(endpoint, MALFORMED_ICS_WITH_PERSONAL_DATA)
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == INVALID_ICS_DETAIL
+        assert PERSONAL_STRING not in response.text
+
+    def test_anonymization_error_detail_is_fixed(self, endpoint, monkeypatch):
+        def failing_anonymize(*_args, **_kwargs):
+            raise ValueError(f"cannot handle {PERSONAL_STRING}")
+
+        monkeypatch.setattr(main, "anonymize", failing_anonymize)
+
+        response = _post_calendar(endpoint, VALID_ICS)
+
+        assert response.status_code == 500
+        assert response.json()["detail"] == ANONYMIZATION_FAILED_DETAIL
+        assert PERSONAL_STRING not in response.text

@@ -4,7 +4,24 @@
 """R2 storage client wrapper with local dev mock support."""
 
 import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol
+
+MILLISECONDS_PER_SECOND = 1000
+
+
+@dataclass(frozen=True)
+class StoredObject:
+    """An object read back from storage.
+
+    Attributes:
+        data: The stored bytes
+        uploaded: When the object was stored, timezone-aware in UTC
+    """
+
+    data: bytes
+    uploaded: datetime
 
 
 class R2Client(Protocol):
@@ -23,14 +40,14 @@ class R2Client(Protocol):
         """
         ...
 
-    async def get(self, key: str) -> bytes | None:
+    async def get(self, key: str) -> StoredObject | None:
         """Retrieve data from R2.
 
         Args:
             key: Object key/identifier
 
         Returns:
-            Binary data if found, None otherwise
+            The stored object with its upload time if found, None otherwise
         """
         ...
 
@@ -55,25 +72,25 @@ class MockR2Client:
 
     def __init__(self):
         """Initialize empty in-memory storage."""
-        self._store: dict[str, bytes] = {}
+        self._store: dict[str, StoredObject] = {}
 
     async def put(self, key: str, data: bytes) -> None:
-        """Store data in memory.
+        """Store data in memory, stamped with the current time.
 
         Args:
             key: Object key/identifier
             data: Binary data to store
         """
-        self._store[key] = data
+        self._store[key] = StoredObject(data=data, uploaded=datetime.now(UTC))
 
-    async def get(self, key: str) -> bytes | None:
+    async def get(self, key: str) -> StoredObject | None:
         """Retrieve data from memory.
 
         Args:
             key: Object key/identifier
 
         Returns:
-            Binary data if found, None otherwise
+            The stored object with its upload time if found, None otherwise
         """
         return self._store.get(key)
 
@@ -120,14 +137,14 @@ class WorkersR2Client:
         js_data = to_js(data)
         await self._bucket.put(key, js_data)
 
-    async def get(self, key: str) -> bytes | None:
+    async def get(self, key: str) -> StoredObject | None:
         """Retrieve data from R2.
 
         Args:
             key: Object key/identifier
 
         Returns:
-            Binary data if found, None otherwise
+            The stored object with its upload time if found, None otherwise
         """
         from pyodide.ffi import JsProxy
 
@@ -137,7 +154,9 @@ class WorkersR2Client:
             return None
         # Get the ArrayBuffer and convert to Python bytes
         array_buffer = await obj.arrayBuffer()
-        return array_buffer.to_bytes()
+        # R2 records the upload time itself, as a JavaScript Date
+        uploaded = datetime.fromtimestamp(obj.uploaded.getTime() / MILLISECONDS_PER_SECOND, tz=UTC)
+        return StoredObject(data=array_buffer.to_bytes(), uploaded=uploaded)
 
     async def exists(self, key: str) -> bool:
         """Check if key exists in R2.

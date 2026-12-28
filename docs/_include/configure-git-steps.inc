@@ -1,7 +1,7 @@
 .. SPDX-FileCopyrightText: 2025 icalendar-anonymizer contributors
 .. SPDX-License-Identifier: AGPL-3.0-or-later
 
-#.  Start by `forking icalendar-anonymizer's repository <https://github.com/pycalendar/icalendar-anonymizer/fork>`_ to your account through the GitHub interface.
+#.  Start by `forking icalendar-anonymizer's repository <https://github.com/PyCalendar/icalendar-anonymizer/fork>`_ to your account through the GitHub interface.
 
     .. seealso::
 

@@ -24,6 +24,14 @@ from fastapi import HTTPException
 MAX_REDIRECTS = 10
 
 
+class FetchLimitError(HTTPException):
+    """A fetch stopped by one of our own limits, the timeout or the size cap.
+
+    Its detail names only that configured limit, never the URL or its host,
+    so it is safe to return where the URL must stay hidden.
+    """
+
+
 def is_private_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     """Check if an IP address is not safe to connect to for an outbound fetch.
 
@@ -259,8 +267,8 @@ async def fetch_with_pinned_redirects(
         The final, non-redirect response
 
     Raises:
-        HTTPException: If a hop is blocked, redirects exceed the limit, or
-            the response exceeds `max_response_size`
+        FetchLimitError: If the response exceeds `max_response_size`
+        HTTPException: If a hop is blocked or redirects exceed the limit
         httpx.HTTPStatusError: Propagated from the underlying request
         httpx.TimeoutException: Propagated from the underlying request
         httpx.RequestError: Propagated from the underlying request
@@ -297,7 +305,7 @@ async def fetch_with_pinned_redirects(
             continue
 
         if len(response.content) > max_response_size:
-            raise HTTPException(
+            raise FetchLimitError(
                 status_code=413,
                 detail=f"Response too large (max {max_response_size} bytes)",
             )

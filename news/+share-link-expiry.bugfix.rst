@@ -1,0 +1,1 @@
+Fixed shareable links so they stop working 30 days after creation, as documented. ``GET /s/{share_id}`` used to serve a stored calendar for as long as storage kept it, and its one-day ``Cache-Control`` could outlive the link.

@@ -157,5 +157,5 @@ Getting Help
 
 If you encounter installation issues:
 
-- Check the `Issue Tracker <https://github.com/pycalendar/icalendar-anonymizer/issues>`_ for existing issues.
+- Check the `Issue Tracker <https://github.com/PyCalendar/icalendar-anonymizer/issues>`_ for existing issues.
 - If there isn't an existing issue, then open a new one.

@@ -324,7 +324,7 @@ class TestFetchWithPinnedRedirects:
         )
         httpx_mock.add_response(url="https://example.com/big", text="x" * 2048)
 
-        with pytest.raises(HTTPException) as exc_info:
+        with pytest.raises(_ssrf.FetchLimitError) as exc_info:
             await _ssrf.fetch_with_pinned_redirects(
                 "https://example.com/big", timeout=5.0, max_response_size=1024
             )

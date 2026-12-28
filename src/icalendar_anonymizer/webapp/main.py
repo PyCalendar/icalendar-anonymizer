@@ -50,6 +50,15 @@ SALT_SIZE_BYTES = 32  # Size of salt for anonymization (32 bytes = 256 bits)
 SHARE_LINK_TTL = timedelta(days=30)  # Shared calendars stop being served after this
 SHARE_CACHE_MAX_AGE = timedelta(days=1)  # Longest a CDN may cache a shared calendar
 SHARE_NOT_FOUND_DETAIL = "Shared calendar not found or expired"
+# The GET forms of /anonymized and /fetch put user data in the query string,
+# which server and proxy access logs record.
+QUERY_DATA_GET_DEPRECATED_AT = datetime(2026, 12, 28, tzinfo=UTC)
+# When each route declared with deprecated=True was deprecated, for its
+# RFC 9745 Deprecation header
+DEPRECATION_DATES = {
+    "/anonymized": QUERY_DATA_GET_DEPRECATED_AT,
+    "/fetch": QUERY_DATA_GET_DEPRECATED_AT,
+}
 # Error details never quote the input, which may hold the personal data being removed
 INVALID_ICS_DETAIL = "Invalid ICS format: the input could not be parsed as an iCalendar file"
 ANONYMIZATION_FAILED_DETAIL = "Anonymization failed: the calendar could not be processed"
@@ -115,6 +124,29 @@ async def inject_r2_client(request: Request, call_next):
 
     request.state.r2_client = r2_client
     return await call_next(request)
+
+
+@app.middleware("http")
+async def mark_deprecated_routes(request: Request, call_next):
+    """Add an RFC 9745 ``Deprecation`` header to every response of a deprecated route.
+
+    A route is deprecated when it's declared with ``deprecated=True``, which
+    also marks it in the OpenAPI schema. The header goes on error responses
+    too, so a client sees it whatever the outcome.
+
+    Args:
+        request: FastAPI request object
+        call_next: Next middleware/route handler
+
+    Returns:
+        Response from next handler, with the header added for a deprecated route
+    """
+    response = await call_next(request)
+    route = request.scope.get("route")
+    if getattr(route, "deprecated", False):
+        deprecated_at = DEPRECATION_DATES[route.path]
+        response.headers["Deprecation"] = f"@{int(deprecated_at.timestamp())}"
+    return response
 
 
 # Static files directory (only used in local dev, not in Cloudflare Workers)
@@ -461,40 +493,18 @@ async def anonymize_endpoint(request: AnonymizeRequest) -> Response:
     )
 
 
-@app.api_route("/anonymized", methods=["GET", "POST"])
-async def anonymized_endpoint(
-    request: Request,
-    ics: str | None = Query(
-        default=None,
-        description="ICS content as query parameter for GET requests; ignored for POST requests",
-    ),
-) -> Response:
-    """Anonymize iCalendar content via curl-friendly interface.
-
-    Supports two methods for easy scripting and testing:
-    - GET with query param: curl "http://server/anonymized?ics=BEGIN:VCALENDAR..."
-    - POST with raw body: curl -X POST --data-binary @file.ics http://server/anonymized
+def _raw_anonymized_response(content: str) -> Response:
+    """Anonymize ``content`` and return it as raw ICS, for piping with curl.
 
     Args:
-        request: FastAPI request object
-        ics: ICS content as query parameter for GET requests; ignored for POST
+        content: iCalendar text to anonymize
 
     Returns:
         Anonymized ICS with text/calendar content type (no Content-Disposition)
 
     Raises:
-        HTTPException: If no content provided or invalid ICS
+        HTTPException: If the content is not valid ICS or anonymization fails
     """
-    if request.method == "GET":
-        if not ics:
-            raise HTTPException(status_code=400, detail="Missing 'ics' query parameter")
-        content = ics
-    else:  # POST
-        body = await request.body()
-        if not body:
-            raise HTTPException(status_code=400, detail="Empty request body")
-        content = decode_ics_bytes_with_content_type(body, request.headers.get("content-type"))
-
     anonymized_cal = _anonymize_calendar(content)
 
     return Response(
@@ -502,6 +512,54 @@ async def anonymized_endpoint(
         media_type="text/calendar",
         # No Content-Disposition header - allows piping output directly
     )
+
+
+@app.get("/anonymized", deprecated=True)
+async def anonymized_get_endpoint(
+    ics: Annotated[str | None, Query(description="ICS content to anonymize")] = None,
+) -> Response:
+    """Anonymize iCalendar content passed in the query string.
+
+    Deprecated: access logs of the server and of any proxy in front of it
+    record the query string, and with it the whole calendar. Use
+    POST /anonymized instead.
+
+    Args:
+        ics: ICS content to anonymize
+
+    Returns:
+        Anonymized ICS with text/calendar content type (no Content-Disposition)
+
+    Raises:
+        HTTPException: If no content provided or invalid ICS
+    """
+    if not ics:
+        raise HTTPException(status_code=400, detail="Missing 'ics' query parameter")
+    return _raw_anonymized_response(ics)
+
+
+# Keeps the operation ID this route had while one function served GET and POST,
+# so clients generated from the OpenAPI schema keep their method name
+@app.post("/anonymized", operation_id="anonymized_endpoint_anonymized_post")
+async def anonymized_post_endpoint(request: Request) -> Response:
+    """Anonymize iCalendar content sent as the raw request body.
+
+    For scripting: curl -X POST --data-binary @file.ics http://server/anonymized
+
+    Args:
+        request: FastAPI request object
+
+    Returns:
+        Anonymized ICS with text/calendar content type (no Content-Disposition)
+
+    Raises:
+        HTTPException: If no content provided or invalid ICS
+    """
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="Empty request body")
+    content = decode_ics_bytes_with_content_type(body, request.headers.get("content-type"))
+    return _raw_anonymized_response(content)
 
 
 @app.post("/upload")
@@ -538,7 +596,7 @@ async def upload_endpoint(
     )
 
 
-@app.get("/fetch")
+@app.get("/fetch", deprecated=True)
 async def fetch_endpoint(
     url: str,
     summary: Literal["keep", "remove", "randomize", "replace"] | None = None,
@@ -553,6 +611,10 @@ async def fetch_endpoint(
     uid: Literal["keep", "randomize", "replace"] | None = None,
 ) -> Response:
     """Fetch and anonymize iCalendar from URL.
+
+    Deprecated: access logs of the server and of any proxy in front of it
+    record the query string, and with it the feed URL, which for a private
+    calendar holds its secret token. Use POST /fetch instead.
 
     Args:
         url: URL to fetch ICS file from

@@ -5,6 +5,8 @@
 
 This module provides the Worker entry point that integrates the FastAPI application
 with Cloudflare Workers runtime using Pyodide (Python WebAssembly).
+
+The :file:`worker.py` at the repository root re-exports :class:`Default` from here.
 """
 
 import os
@@ -14,8 +16,6 @@ from workers import WorkerEntrypoint
 # Set environment marker before importing app to disable static file mounting
 # In Cloudflare Workers, static files are served via Assets, not FastAPI
 os.environ["CLOUDFLARE_WORKERS"] = "true"
-
-from icalendar_anonymizer.webapp.main import app
 
 
 class Default(WorkerEntrypoint):
@@ -34,5 +34,13 @@ class Default(WorkerEntrypoint):
             Cloudflare Workers Response object
         """
         import asgi
+
+        # Imported here, not at module level: Workers forbids randomness during startup,
+        # and FastAPI's OpenTelemetry dependency calls uuid4() when it is imported.
+        from icalendar_anonymizer.webapp.main import app
+
+        # Copy secrets from Workers env to os.environ for app compatibility
+        if hasattr(self.env, "FERNET_KEY"):
+            os.environ["FERNET_KEY"] = self.env.FERNET_KEY
 
         return await asgi.fetch(app, request, self.env)

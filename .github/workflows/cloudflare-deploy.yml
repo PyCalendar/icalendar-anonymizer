@@ -15,6 +15,9 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     name: Deploy to Cloudflare Workers
+    env:
+      WORKERS_PY_VERSION: "1.17.10"
+      WRANGLER_VERSION: "4.177.0"
 
     steps:
       - name: Checkout repository
@@ -34,7 +37,7 @@ jobs:
           python-version: "3.13"
 
       - name: Install workers-py (pywrangler)
-        run: uv tool install workers-py
+        run: uv tool install "workers-py==${WORKERS_PY_VERSION}"
 
       - name: Add web deps for pywrangler
         run: |
@@ -70,7 +73,7 @@ jobs:
           EOF
 
       - name: Sync dependencies with pywrangler
-        run: uvx --from workers-py pywrangler sync
+        run: uvx --from "workers-py==${WORKERS_PY_VERSION}" pywrangler sync
 
       - name: Build package for Workers
         run: bash build.sh
@@ -87,14 +90,14 @@ jobs:
           find src/icalendar_anonymizer -mindepth 1 -maxdepth 1 -not -name "webapp" -delete
           find src/icalendar_anonymizer/webapp -mindepth 1 -maxdepth 1 -not -name "assets" -delete
           # Remove other files/dirs not needed for deployment (keep worker.py, python_modules, LICENSES, wrangler.jsonc)
-          rm -rf docs .git .github tests *.md build.sh .gitignore .pre-commit-config.yaml pyproject.toml .reuse uv.lock .wranglerignore
+          rm -rf docs .git .github tests *.md conftest.py build.sh .gitignore .pre-commit-config.yaml pyproject.toml .reuse uv.lock .wranglerignore
 
       - name: Deploy to Cloudflare Workers
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          npx wrangler deploy
+          npx --yes "wrangler@${WRANGLER_VERSION}" deploy
 
       - name: Deployment summary
         run: |

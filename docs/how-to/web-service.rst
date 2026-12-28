@@ -633,6 +633,10 @@ Fetches the source the same way ``GET /fetch`` does, including its encoding dete
 - ``503 Service Unavailable`` - Fernet not configured (``FERNET_KEY`` not set)
 - ``Various HTTP status codes`` - Returns the actual HTTP status code from the upstream server
 
+The token hides the source URL, so a failed fetch returns ``Failed to fetch calendar`` as its ``detail`` and never names the URL or its host.
+Errors from the service's own timeout and size limit keep their messages, which name only the configured limit.
+A ``408`` or ``413`` sent by the source itself is a failed fetch like any other.
+
 **Example with curl**
 
 .. code-block:: shell
@@ -653,6 +657,7 @@ GET /s/{share_id}
 -----------------
 
 Retrieve a shared calendar by its ID (R2 static snapshot mode).
+A link stops working 30 days after someone creates it, even if storage still holds the file.
 
 **Request**
 
@@ -672,6 +677,8 @@ Retrieve a shared calendar by its ID (R2 static snapshot mode).
     BEGIN:VCALENDAR
     VERSION:2.0
     ...
+
+``max-age`` is one day at most, and shorter when the link expires sooner, so a cache never serves the file past its expiry.
 
 **Error Responses**
 
@@ -733,8 +740,10 @@ Common error scenarios:
 .. code-block:: json
 
     {
-      "detail": "Invalid ICS format: Expected BEGIN:VCALENDAR"
+      "detail": "Invalid ICS format: the input could not be parsed as an iCalendar file"
     }
+
+Error details never quote the submitted calendar, since it holds the personal data the service removes.
 
 **Empty Input**
 
@@ -757,7 +766,15 @@ Common error scenarios:
 .. code-block:: json
 
     {
-      "detail": "Failed to fetch URL: Connection timeout"
+      "detail": "Failed to fetch URL: [Errno 111] Connection refused"
+    }
+
+**Request Timeout**
+
+.. code-block:: json
+
+    {
+      "detail": "Request timeout after 10.0s"
     }
 
 CORS Configuration
@@ -962,7 +979,7 @@ For high-traffic deployments:
 - Increase uvicorn workers: ``--workers 8``
 - Use multiple server instances behind a load balancer
 - Consider async worker pools for URL fetching
-- Implement caching for frequently accessed URLs (see `Issue #30 <https://github.com/pycalendar/icalendar-anonymizer/issues/30>`_)
+- Implement caching for frequently accessed URLs (see `Issue #30 <https://github.com/PyCalendar/icalendar-anonymizer/issues/30>`_)
 
 Troubleshooting
 ===============

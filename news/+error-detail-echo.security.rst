@@ -1,0 +1,1 @@
+Fixed parse and anonymization errors quoting the submitted calendar in their ``detail``. They now return a fixed message, so a broken file no longer comes back with names or addresses from its own lines.

@@ -1,0 +1,1 @@
+Fixed ``GET /fernet/{token}`` revealing the source URL that the token hides, including its query string, when fetching the source failed. Such errors now return ``Failed to fetch calendar`` with the upstream status code. A timeout or an oversized calendar still gets its usual message.

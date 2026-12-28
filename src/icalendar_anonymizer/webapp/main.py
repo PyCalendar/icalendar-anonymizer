@@ -11,6 +11,7 @@ import base64
 import json
 import os
 import secrets
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -29,7 +30,11 @@ from icalendar_anonymizer._encoding import (
     decode_ics_bytes_with_declared_charset,
 )
 from icalendar_anonymizer.version import version
-from icalendar_anonymizer.webapp._ssrf import fetch_with_pinned_redirects, validate_url_shape
+from icalendar_anonymizer.webapp._ssrf import (
+    FetchLimitError,
+    fetch_with_pinned_redirects,
+    validate_url_shape,
+)
 
 # Constants (configurable via environment variables)
 try:
@@ -41,6 +46,14 @@ except ValueError as e:
 FETCH_TIMEOUT = 10.0  # seconds
 MAX_RESPONSE_SIZE = MAX_FILE_SIZE  # Match file size limit
 SALT_SIZE_BYTES = 32  # Size of salt for anonymization (32 bytes = 256 bits)
+SHARE_LINK_TTL = timedelta(days=30)  # Shared calendars stop being served after this
+SHARE_CACHE_MAX_AGE = timedelta(days=1)  # Longest a CDN may cache a shared calendar
+SHARE_NOT_FOUND_DETAIL = "Shared calendar not found or expired"
+# Error details never quote the input, which may hold the personal data being removed
+INVALID_ICS_DETAIL = "Invalid ICS format: the input could not be parsed as an iCalendar file"
+ANONYMIZATION_FAILED_DETAIL = "Anonymization failed: the calendar could not be processed"
+# A live link hides its source URL, so its fetch errors never name the URL or host
+LIVE_LINK_FETCH_FAILED_DETAIL = "Failed to fetch calendar"
 
 app = FastAPI(
     title="iCalendar Anonymizer API",
@@ -306,24 +319,26 @@ def _build_field_modes_and_credentials(
     return _build_field_modes(body.config), _build_fetch_credentials(body.auth)
 
 
-async def _fetch_ics_content(
-    url: str, *, credentials: dict[str, str] | None = None, error_context: str = "URL"
-) -> str:
+async def _fetch_ics_content(url: str, *, credentials: dict[str, str] | None = None) -> str:
     """Fetch a URL and return its text, translating httpx errors into HTTPExceptions.
+
+    Error details can quote the URL or its host, except a `FetchLimitError`'s.
+    Callers that must hide the URL from whoever receives the response
+    replace every other detail.
 
     Args:
         url: The URL to fetch
         credentials: Optional stored credentials dict (see
             `_build_fetch_credentials`), converted to an `Authorization`
             header here before fetching
-        error_context: Noun used in error details ("URL" or "calendar")
 
     Returns:
         The response body as text
 
     Raises:
+        FetchLimitError: If the fetch times out or the response is too large
         HTTPException: If the auth credentials are malformed, or the fetch
-            is blocked, times out, or fails
+            is blocked or fails
     """
     try:
         response = await fetch_with_pinned_redirects(
@@ -335,14 +350,14 @@ async def _fetch_ics_content(
         response.raise_for_status()
     except httpx.HTTPStatusError as e:
         raise HTTPException(
-            status_code=e.response.status_code, detail=f"Failed to fetch {error_context}: {e}"
+            status_code=e.response.status_code, detail=f"Failed to fetch URL: {e}"
         ) from e
     except httpx.TimeoutException as e:
-        raise HTTPException(
+        raise FetchLimitError(
             status_code=408, detail=f"Request timeout after {FETCH_TIMEOUT}s"
         ) from e
     except httpx.RequestError as e:
-        raise HTTPException(status_code=400, detail=f"Failed to fetch {error_context}: {e}") from e
+        raise HTTPException(status_code=400, detail=f"Failed to fetch URL: {e}") from e
     else:
         # response.content (raw bytes) is used instead of response.text,
         # since httpx's own text decoding silently replaces undecodable
@@ -377,7 +392,7 @@ def _anonymize_calendar(
     try:
         cal = Calendar.from_ical(ics_content)
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Invalid ICS format: {e}") from e
+        raise HTTPException(status_code=400, detail=INVALID_ICS_DETAIL) from e
 
     try:
         kwargs: dict = {}
@@ -387,7 +402,7 @@ def _anonymize_calendar(
             kwargs["salt"] = salt
         return anonymize(cal, **kwargs)
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Anonymization failed: {e}") from e
+        raise HTTPException(status_code=500, detail=ANONYMIZATION_FAILED_DETAIL) from e
 
 
 async def _anonymize_from_upload(
@@ -573,7 +588,7 @@ async def fetch_endpoint(
     }
     field_modes = {field: val for field, val in params.items() if val}
 
-    ics_content = await _fetch_ics_content(url, error_context="URL")
+    ics_content = await _fetch_ics_content(url)
     anonymized_cal = _anonymize_calendar(ics_content, field_modes=field_modes or None)
 
     return Response(
@@ -608,7 +623,7 @@ async def fetch_endpoint_post(body: FetchRequest) -> Response:
     """
     field_modes, credentials = _build_field_modes_and_credentials(body)
 
-    ics_content = await _fetch_ics_content(body.url, credentials=credentials, error_context="URL")
+    ics_content = await _fetch_ics_content(body.url, credentials=credentials)
     anonymized_cal = _anonymize_calendar(ics_content, field_modes=field_modes or None)
 
     return Response(
@@ -643,7 +658,7 @@ async def share_calendar(
     """Anonymize calendar and generate shareable link.
 
     Anonymizes the uploaded calendar file and stores it in R2 storage,
-    returning a shareable URL with 30-day expiry.
+    returning a shareable URL that stops working after ``SHARE_LINK_TTL``.
 
     Args:
         request: FastAPI request object (provides R2 client)
@@ -695,6 +710,10 @@ async def get_shared_calendar(
 ) -> Response:
     """Retrieve shared calendar file.
 
+    A calendar older than ``SHARE_LINK_TTL`` is treated as missing, whether
+    or not the storage backend has deleted it yet. The response may be
+    cached for ``SHARE_CACHE_MAX_AGE`` at most, and never past the expiry.
+
     Args:
         request: FastAPI request object (provides R2 client)
         share_id: 8-character share ID
@@ -703,7 +722,7 @@ async def get_shared_calendar(
         Response with calendar file
 
     Raises:
-        HTTPException: If R2 unavailable, ID invalid, or file not found
+        HTTPException: If R2 unavailable, ID invalid, or file not found or expired
     """
     # Check R2 availability
     if not hasattr(request.state, "r2_client") or request.state.r2_client is None:
@@ -717,20 +736,19 @@ async def get_shared_calendar(
         raise HTTPException(status_code=400, detail="Invalid share ID")
 
     # Retrieve from R2
-    data = await request.state.r2_client.get(share_id)
-    if data is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Shared calendar not found or expired",
-        )
+    stored = await request.state.r2_client.get(share_id)
+    remaining = stored.uploaded + SHARE_LINK_TTL - datetime.now(UTC) if stored else timedelta(0)
+    if remaining <= timedelta(0):
+        raise HTTPException(status_code=404, detail=SHARE_NOT_FOUND_DETAIL)
 
-    # Return with caching headers
+    # A CDN must not keep serving the file after the link expires
+    max_age = int(min(remaining, SHARE_CACHE_MAX_AGE).total_seconds())
     return Response(
-        content=data,
+        content=stored.data,
         media_type="text/calendar",
         headers={
             "Content-Disposition": f'attachment; filename="calendar-{share_id}.ics"',
-            "Cache-Control": "public, max-age=86400",  # 24-hour CDN cache
+            "Cache-Control": f"public, max-age={max_age}",
         },
     )
 
@@ -833,9 +851,13 @@ async def fernet_fetch(token: str) -> Response:
     if not url:
         raise HTTPException(status_code=400, detail="Token missing URL")
 
-    ics_content = await _fetch_ics_content(
-        url, credentials=payload.get("auth"), error_context="calendar"
-    )
+    try:
+        ics_content = await _fetch_ics_content(url, credentials=payload.get("auth"))
+    except FetchLimitError:
+        raise
+    except HTTPException as e:
+        # Keep the status, drop the detail: it can quote the hidden URL or its host
+        raise HTTPException(status_code=e.status_code, detail=LIVE_LINK_FETCH_FAILED_DETAIL) from e
 
     # Validate and decode salt
     salt_b64 = payload.get("salt")

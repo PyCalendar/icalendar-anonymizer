@@ -3,8 +3,6 @@
 
 """Tests for R2 storage functionality."""
 
-import sys
-import types
 from datetime import UTC, datetime
 
 import pytest
@@ -77,73 +75,55 @@ class TestMockR2Client:
         assert (await client.get("key")).data == b"updated"
 
 
-class _FakeJsProxy:
-    """Stand-in for pyodide's JsProxy, the type R2 objects arrive as."""
+class _FakeR2Object:
+    """An R2 object as the Workers Python SDK hands it over."""
 
-
-class _FakeJsDate:
-    def __init__(self, milliseconds: float):
-        self._milliseconds = milliseconds
-
-    def getTime(self) -> float:
-        return self._milliseconds
-
-
-class _FakeArrayBuffer:
-    def __init__(self, data: bytes):
+    def __init__(self, data: bytes, uploaded: datetime):
         self._data = data
+        # The SDK converts the Date to a naive datetime in the runtime's local time
+        self.uploaded = datetime.fromtimestamp(uploaded.timestamp())  # noqa: DTZ006
 
-    def to_bytes(self) -> bytes:
-        return self._data
-
-
-class _FakeR2Object(_FakeJsProxy):
-    def __init__(self, data: bytes, uploaded_ms: float):
-        self._data = data
-        self.uploaded = _FakeJsDate(uploaded_ms)
-
-    async def arrayBuffer(self) -> _FakeArrayBuffer:
-        return _FakeArrayBuffer(self._data)
+    async def arrayBuffer(self) -> memoryview:
+        return memoryview(self._data)
 
 
 class _FakeBucket:
+    """An R2 bucket binding as the SDK wraps it: a missing key comes back as None."""
+
     def __init__(self, objects: dict):
         self._objects = objects
 
     async def get(self, key: str):
         return self._objects.get(key)
 
-
-@pytest.fixture
-def fake_pyodide(monkeypatch):
-    """Provide the ``pyodide.ffi`` module that WorkersR2Client imports."""
-    ffi = types.ModuleType("pyodide.ffi")
-    ffi.JsProxy = _FakeJsProxy
-    pyodide = types.ModuleType("pyodide")
-    pyodide.ffi = ffi
-    monkeypatch.setitem(sys.modules, "pyodide", pyodide)
-    monkeypatch.setitem(sys.modules, "pyodide.ffi", ffi)
+    async def head(self, key: str):
+        return self._objects.get(key)
 
 
 class TestWorkersR2Client:
     """Tests for WorkersR2Client against a fake R2 binding."""
 
     @pytest.mark.asyncio
-    @pytest.mark.usefixtures("fake_pyodide")
     async def test_get_reads_upload_time_from_r2(self):
         """The upload time comes from R2's own ``uploaded`` Date, in UTC."""
         uploaded = datetime(2026, 12, 1, 9, 30, tzinfo=UTC)
-        bucket = _FakeBucket({"abc": _FakeR2Object(b"data", uploaded.timestamp() * 1000)})
+        bucket = _FakeBucket({"abc": _FakeR2Object(b"data", uploaded)})
 
         stored = await WorkersR2Client(bucket).get("abc")
 
         assert stored == StoredObject(data=b"data", uploaded=uploaded)
 
     @pytest.mark.asyncio
-    @pytest.mark.usefixtures("fake_pyodide")
     async def test_get_missing_key_returns_none(self):
-        """R2 answers a missing key with JavaScript null, which is not a JsProxy."""
+        """A missing key reads back as None."""
         assert await WorkersR2Client(_FakeBucket({})).get("missing") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("key", "expected"), [("abc", True), ("missing", False)])
+    async def test_exists(self, key, expected):
+        """``exists`` is true only for a key R2 holds."""
+        bucket = _FakeBucket({"abc": _FakeR2Object(b"data", datetime.now(UTC))})
+        assert await WorkersR2Client(bucket).exists(key) is expected
 
 
 class TestShareID:

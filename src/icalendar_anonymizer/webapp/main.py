@@ -102,7 +102,7 @@ async def inject_r2_client(request: Request, call_next):
         if cloudflare_env and hasattr(cloudflare_env, "CALENDAR_SHARE_BUCKET"):
             from icalendar_anonymizer.webapp.r2 import WorkersR2Client
 
-            # env is a JsProxy object, access with attribute notation
+            # Workers bindings are read as attributes of env
             r2_client = WorkersR2Client(cloudflare_env.CALENDAR_SHARE_BUCKET)
     else:
         # Local development: use shared mock instance

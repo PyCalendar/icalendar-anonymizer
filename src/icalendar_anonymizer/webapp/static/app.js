@@ -287,17 +287,9 @@ async function handleFetch(e) {
             // R2 workflow
             await fetchAndShare('fetch', url, config, auth);
         }
-    } else if (auth) {
-        const body = buildFetchBody(url, config, auth);
-        await submit('fetch', '/fetch', JSON.stringify(body), 'application/json', 'POST');
     } else {
-        let fetchUrl = `/fetch?url=${encodeURIComponent(url)}`;
-        if (config) {
-            for (const [field, mode] of Object.entries(config)) {
-                fetchUrl += `&${field}=${mode}`;
-            }
-        }
-        await submit('fetch', fetchUrl);
+        const body = buildFetchBody(url, config, auth);
+        await submit('fetch', '/fetch', JSON.stringify(body), 'application/json');
     }
 }
 
@@ -351,23 +343,11 @@ async function fetchAndShare(section, url, config, auth) {
 
     try {
         // First fetch the calendar
-        let fetchResponse;
-        if (auth) {
-            const body = buildFetchBody(url, config, auth);
-            fetchResponse = await fetch('/fetch', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
-            });
-        } else {
-            let fetchUrl = `/fetch?url=${encodeURIComponent(url)}`;
-            if (config) {
-                for (const [field, mode] of Object.entries(config)) {
-                    fetchUrl += `&${field}=${mode}`;
-                }
-            }
-            fetchResponse = await fetch(fetchUrl);
-        }
+        const fetchResponse = await fetch('/fetch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(buildFetchBody(url, config, auth))
+        });
 
         if (!fetchResponse.ok) {
             throw await apiErrorFromResponse(fetchResponse);
@@ -395,20 +375,15 @@ async function fetchAndShare(section, url, config, auth) {
     }
 }
 
-// Generic submit
-async function submit(section, endpoint, body, contentType, method) {
+// Generic submit. Always a POST: user data never goes in a request URL,
+// which server and proxy access logs record.
+async function submit(section, endpoint, body, contentType) {
     showResult(section, 'loading', 'Processing...');
 
     try {
-        const options = {
-            method: method || (endpoint.startsWith('/fetch') && !body ? 'GET' : 'POST')
-        };
-
-        if (body && options.method === 'POST') {
-            options.body = body;
-            if (contentType) {
-                options.headers = { 'Content-Type': contentType };
-            }
+        const options = { method: 'POST', body };
+        if (contentType) {
+            options.headers = { 'Content-Type': contentType };
         }
 
         const response = await fetch(endpoint, options);

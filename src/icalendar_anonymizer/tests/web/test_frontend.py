@@ -66,6 +66,19 @@ class TestFrontendIntegration:
         # Check that JavaScript file is loaded (which contains API calls)
         assert "/static/app.js" in html
 
+    def test_js_sends_user_data_only_in_post_bodies(self):
+        """app.js never builds a request URL from user input.
+
+        Request URLs end up in server, proxy and CDN access logs, so a
+        calendar link (which for a private calendar holds a secret token)
+        must travel in a POST body, never in a query string.
+        """
+        js = client.get("/static/app.js").text
+
+        assert "/fetch?" not in js
+        assert "encodeURIComponent" not in js
+        assert "'GET'" not in js
+
     def test_html_contains_required_forms(self):
         """Test HTML contains necessary form elements."""
         response = client.get("/")

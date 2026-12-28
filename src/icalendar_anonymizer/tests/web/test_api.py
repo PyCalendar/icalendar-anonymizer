@@ -13,12 +13,17 @@ from fastapi.testclient import TestClient
 from icalendar_anonymizer.webapp import main
 from icalendar_anonymizer.webapp.main import (
     ANONYMIZATION_FAILED_DETAIL,
+    DEPRECATION_DATES,
     INVALID_ICS_DETAIL,
+    QUERY_DATA_GET_DEPRECATED_AT,
     _credentials_to_header,
     app,
 )
 
 client = TestClient(app)
+
+# RFC 9745: an "@" followed by the Unix time
+DEPRECATION_HEADER = f"@{int(QUERY_DATA_GET_DEPRECATED_AT.timestamp())}"
 
 # Sample valid ICS content
 VALID_ICS = """BEGIN:VCALENDAR
@@ -452,6 +457,7 @@ class TestFetchAuth:
         response = client.get(f"/fetch?url={test_url}")
 
         assert response.status_code == 200
+        assert response.headers["deprecation"] == DEPRECATION_HEADER
 
     def test_post_basic_auth_sends_authorization_header(self, httpx_mock):
         test_url = "https://example.com/calendar.ics"
@@ -594,6 +600,59 @@ class TestSSRFProtection:
         response = client.get(f"/fetch?url={test_url}")
 
         assert response.status_code == 200
+
+
+class TestDeprecatedRoutes:
+    """Tests for the deprecated GET forms of /anonymized and /fetch."""
+
+    @pytest.mark.parametrize(
+        ("path", "params", "status"),
+        [
+            pytest.param("/anonymized", {"ics": VALID_ICS}, 200, id="anonymized-success"),
+            pytest.param("/anonymized", {}, 400, id="anonymized-error"),
+            pytest.param("/fetch", {"url": "http://localhost/x.ics"}, 400, id="fetch-error"),
+            pytest.param("/fetch", {}, 422, id="fetch-validation-error"),
+        ],
+    )
+    def test_get_form_sends_deprecation_header(self, path, params, status):
+        response = client.get(path, params=params)
+
+        assert response.status_code == status
+        assert response.headers["deprecation"] == DEPRECATION_HEADER
+
+    @pytest.mark.parametrize(
+        ("path", "request_kwargs"),
+        [
+            pytest.param("/anonymized", {"content": VALID_ICS}, id="anonymized"),
+            pytest.param("/fetch", {"json": {"url": "http://localhost/x.ics"}}, id="fetch"),
+        ],
+    )
+    def test_post_form_sends_no_deprecation_header(self, path, request_kwargs):
+        response = client.post(path, **request_kwargs)
+
+        assert "deprecation" not in response.headers
+
+    @pytest.mark.parametrize("path", ["/anonymized", "/fetch"])
+    def test_openapi_marks_only_the_get_form_deprecated(self, path):
+        operations = client.get("/openapi.json").json()["paths"][path]
+
+        assert operations["get"]["deprecated"] is True
+        assert "deprecated" not in operations["post"]
+
+    def test_operation_ids_are_unique_and_post_anonymized_keeps_its_own(self):
+        """Splitting /anonymized into two routes must not rename POST's operation."""
+        paths = client.get("/openapi.json").json()["paths"]
+        operation_ids = [op["operationId"] for ops in paths.values() for op in ops.values()]
+
+        assert len(operation_ids) == len(set(operation_ids))
+        assert paths["/anonymized"]["post"]["operationId"] == "anonymized_endpoint_anonymized_post"
+
+    def test_every_deprecated_route_has_a_deprecation_date(self):
+        deprecated_paths = {
+            route.path for route in app.routes if getattr(route, "deprecated", False)
+        }
+
+        assert deprecated_paths == set(DEPRECATION_DATES)
 
 
 class TestCORS:

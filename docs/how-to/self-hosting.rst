@@ -228,7 +228,7 @@ For production environments:
 1. **Use HTTPS**: Put the service behind a reverse proxy (nginx, Caddy, Traefik) with TLS
 2. **Tighten CORS**: Edit ``main.py`` to allow only specific origins instead of ``*``
 3. **Require credentials on fetched feeds**: Use ``POST /fetch``'s ``auth`` field for calendars that need Basic or Bearer authentication, see :doc:`web-service`
-4. **Monitor logs**: Set up log aggregation and monitoring
+4. **Monitor logs**: Set up log aggregation and monitoring. Access logs record each request's URL, so a client using the deprecated ``GET /anonymized`` or ``GET /fetch`` puts a calendar or a private feed's address into them. See :ref:`query-string-logging`
 5. **Regular updates**: Subscribe to security advisories and update promptly
 
 Reverse Proxy Example (nginx)

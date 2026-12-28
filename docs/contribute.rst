@@ -140,10 +140,10 @@ CI test matrix
 
 Continuous integration runs tests on the matrix cross-product of the following parameters.
 
--   Python versions 3.11, 3.12, and 3.13
+-   Python versions 3.11, 3.12, 3.13, and 3.14
 -   Ubuntu, Windows, and macOS operating systems
 
-This creates nine test jobs.
+This creates twelve test jobs.
 Tests must pass across the entire matrix.
 
 

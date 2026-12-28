@@ -10,7 +10,7 @@ This guide covers installation for end users. For development setup, see :doc:`.
 Requirements
 ============
 
-- Python 3.11, 3.12, or 3.13
+- Python 3.11, 3.12, 3.13, or 3.14
 
 Basic Installation
 ==================

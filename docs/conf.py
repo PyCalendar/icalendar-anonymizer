@@ -3,10 +3,10 @@
 
 """Sphinx configuration for icalendar-anonymizer documentation."""
 
-import datetime
+import datetime as dt
 
 project = "icalendar-anonymizer"
-this_year = datetime.date.today().year  # noqa: DTZ011
+this_year = dt.date.today().year  # noqa: DTZ011
 copyright = f"{this_year}, icalendar-anonymizer contributors"  # noqa: A001
 author = "icalendar-anonymizer contributors"
 

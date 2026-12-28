@@ -17,6 +17,10 @@ from workers import WorkerEntrypoint
 # In Cloudflare Workers, static files are served via Assets, not FastAPI
 os.environ["CLOUDFLARE_WORKERS"] = "true"
 
+# Imported at module level so the Workers startup snapshot includes it,
+# instead of every cold start importing it during a request
+from icalendar_anonymizer.webapp.main import app
+
 
 class Default(WorkerEntrypoint):
     """Default Worker entry point for Cloudflare Workers.
@@ -34,10 +38,6 @@ class Default(WorkerEntrypoint):
             Cloudflare Workers Response object
         """
         import asgi
-
-        # Imported here, not at module level: Workers forbids randomness during startup,
-        # and FastAPI's OpenTelemetry dependency calls uuid4() when it is imported.
-        from icalendar_anonymizer.webapp.main import app
 
         # Copy secrets from Workers env to os.environ for app compatibility
         if hasattr(self.env, "FERNET_KEY"):

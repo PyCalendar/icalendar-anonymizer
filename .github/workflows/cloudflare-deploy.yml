@@ -18,6 +18,9 @@ jobs:
     env:
       WORKERS_PY_VERSION: "1.17.10"
       WRANGLER_VERSION: "4.177.0"
+      # FastAPI 0.142 added an OpenTelemetry dependency that calls uuid4() on import,
+      # which Workers rejects while it builds the startup snapshot.
+      WORKERS_FASTAPI_CAP: "fastapi<0.142"
 
     steps:
       - name: Checkout repository
@@ -44,6 +47,7 @@ jobs:
           # pywrangler only reads core dependencies, not extras
           # Extract web deps from [project.optional-dependencies].web and inject into dependencies
           python3 << 'EOF'
+          import os
           import tomllib
           import re
 
@@ -54,6 +58,7 @@ jobs:
           # Filter out packages not needed for Workers
           # - uvicorn: Workers provide their own runtime
           web_deps = [dep for dep in web_deps if not dep.startswith('uvicorn')]
+          web_deps.append(os.environ['WORKERS_FASTAPI_CAP'])
 
           with open('pyproject.toml', 'r') as f:
               content = f.read()

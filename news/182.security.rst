@@ -1,0 +1,1 @@
+Fixed the web interface putting a fetched calendar's address in the request URL, where server and proxy access logs record it, along with any secret token the address holds. It now always sends the address in a ``POST /fetch`` body.

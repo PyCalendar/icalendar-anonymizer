@@ -4,7 +4,22 @@
 """R2 storage client wrapper with local dev mock support."""
 
 import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol
+
+
+@dataclass(frozen=True)
+class StoredObject:
+    """An object read back from storage.
+
+    Attributes:
+        data: The stored bytes
+        uploaded: When the object was stored, timezone-aware in UTC
+    """
+
+    data: bytes
+    uploaded: datetime
 
 
 class R2Client(Protocol):
@@ -23,14 +38,14 @@ class R2Client(Protocol):
         """
         ...
 
-    async def get(self, key: str) -> bytes | None:
+    async def get(self, key: str) -> StoredObject | None:
         """Retrieve data from R2.
 
         Args:
             key: Object key/identifier
 
         Returns:
-            Binary data if found, None otherwise
+            The stored object with its upload time if found, None otherwise
         """
         ...
 
@@ -55,25 +70,25 @@ class MockR2Client:
 
     def __init__(self):
         """Initialize empty in-memory storage."""
-        self._store: dict[str, bytes] = {}
+        self._store: dict[str, StoredObject] = {}
 
     async def put(self, key: str, data: bytes) -> None:
-        """Store data in memory.
+        """Store data in memory, stamped with the current time.
 
         Args:
             key: Object key/identifier
             data: Binary data to store
         """
-        self._store[key] = data
+        self._store[key] = StoredObject(data=data, uploaded=datetime.now(UTC))
 
-    async def get(self, key: str) -> bytes | None:
+    async def get(self, key: str) -> StoredObject | None:
         """Retrieve data from memory.
 
         Args:
             key: Object key/identifier
 
         Returns:
-            Binary data if found, None otherwise
+            The stored object with its upload time if found, None otherwise
         """
         return self._store.get(key)
 
@@ -95,8 +110,11 @@ class WorkersR2Client:
     Wraps the Cloudflare Workers R2 bucket binding to match our R2Client interface.
     Only works in Cloudflare Workers runtime with R2 binding configured.
 
-    Note: Pyodide requires conversion between Python bytes and JavaScript
-    ArrayBuffer/Uint8Array using to_js() and to_py().
+    Data sent to R2 is converted to a JavaScript Uint8Array with ``to_js()``.
+    Results come back already converted by the Workers Python SDK, which wraps
+    the binding: JavaScript ``null`` arrives as ``None``, an ArrayBuffer as a
+    ``memoryview``, and a Date as a naive :class:`~datetime.datetime` in the
+    runtime's local time.
     """
 
     def __init__(self, bucket):
@@ -120,24 +138,23 @@ class WorkersR2Client:
         js_data = to_js(data)
         await self._bucket.put(key, js_data)
 
-    async def get(self, key: str) -> bytes | None:
+    async def get(self, key: str) -> StoredObject | None:
         """Retrieve data from R2.
 
         Args:
             key: Object key/identifier
 
         Returns:
-            Binary data if found, None otherwise
+            The stored object with its upload time if found, None otherwise
         """
-        from pyodide.ffi import JsProxy
-
         obj = await self._bucket.get(key)
-        # R2 returns JavaScript null when not found, check with isinstance
-        if not isinstance(obj, JsProxy):
+        if obj is None:
             return None
-        # Get the ArrayBuffer and convert to Python bytes
-        array_buffer = await obj.arrayBuffer()
-        return array_buffer.to_bytes()
+        # R2 records the upload time itself
+        return StoredObject(
+            data=bytes(await obj.arrayBuffer()),
+            uploaded=obj.uploaded.astimezone(UTC),
+        )
 
     async def exists(self, key: str) -> bool:
         """Check if key exists in R2.
@@ -148,12 +165,7 @@ class WorkersR2Client:
         Returns:
             True if object exists, False otherwise
         """
-        from pyodide.ffi import JsProxy
-
-        obj = await self._bucket.head(key)
-        # R2 returns JavaScript null when not found
-        # In Pyodide, JS null becomes jsnull (not Python None)
-        return isinstance(obj, JsProxy)
+        return await self._bucket.head(key) is not None
 
 
 def generate_share_id() -> str:

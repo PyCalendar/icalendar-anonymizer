@@ -12,10 +12,19 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from icalendar_anonymizer.webapp.main import app
+from icalendar_anonymizer.webapp.main import (
+    INVALID_ICS_DETAIL,
+    LIVE_LINK_FETCH_FAILED_DETAIL,
+    app,
+)
 from icalendar_anonymizer.webapp.vendored.fernet_compat import Fernet
 
 client = TestClient(app)
+
+# A source URL whose host and query a live link's errors must never reveal
+HIDDEN_HOST = "secret-feed.example.com"
+HIDDEN_QUERY_VALUE = "hidden-token"
+HIDDEN_SOURCE_URL = f"https://{HIDDEN_HOST}/private.ics?key={HIDDEN_QUERY_VALUE}"
 
 
 def _extract_token_from_url(url: str) -> str:
@@ -320,20 +329,38 @@ class TestFernetFetch:
             assert response.status_code == 400
             assert "salt length" in response.json()["detail"].lower()
 
-    def test_fetch_request_error(self, httpx_mock):
-        """Test handling of network-level request errors."""
+    @pytest.mark.parametrize(
+        ("mock", "expected_status"),
+        [
+            pytest.param({"status_code": 404}, 404, id="http-error"),
+            pytest.param({"status_code": 401}, 401, id="needs-login"),
+            # The feed's own 408 and 413 are not our limits, so they are hidden too
+            pytest.param({"status_code": 408}, 408, id="upstream-timeout-status"),
+            pytest.param({"status_code": 413}, 413, id="upstream-too-large-status"),
+            pytest.param(
+                {"exception": httpx.ConnectError(f"refused for {HIDDEN_SOURCE_URL}")},
+                400,
+                id="request-error",
+            ),
+        ],
+    )
+    def test_fetch_errors_hide_source_url(self, httpx_mock, mock, expected_status):
+        """A failing feed keeps its status, but the error never names the hidden URL."""
         key = Fernet.generate_key().decode()
-        calendar_url = "https://example.com/unreachable.ics"
+        if "exception" in mock:
+            httpx_mock.add_exception(mock["exception"], url=HIDDEN_SOURCE_URL)
+        else:
+            httpx_mock.add_response(url=HIDDEN_SOURCE_URL, **mock)
 
-        httpx_mock.add_exception(httpx.ConnectError("Connection refused"), url=calendar_url)
-
-        token = _generate_fernet_token(key, calendar_url)
+        token = _generate_fernet_token(key, HIDDEN_SOURCE_URL)
 
         with patch.dict(os.environ, {"FERNET_KEY": key}):
             response = client.get(f"/fernet/{token}")
 
-            assert response.status_code == 400
-            assert "failed to fetch" in response.json()["detail"].lower()
+        assert response.status_code == expected_status
+        assert response.json()["detail"] == LIVE_LINK_FETCH_FAILED_DETAIL
+        assert HIDDEN_HOST not in response.text
+        assert HIDDEN_QUERY_VALUE not in response.text
 
     def test_fetch_success(self, httpx_mock):
         """Test successful fetch and anonymization via Fernet token."""
@@ -492,7 +519,7 @@ class TestFernetFetch:
             response = client.get(f"/fernet/{token}")
 
             assert response.status_code == 400
-            assert "private" in response.json()["detail"].lower()
+            assert response.json()["detail"] == LIVE_LINK_FETCH_FAILED_DETAIL
 
     def test_fetch_timeout(self, httpx_mock):
         """Test timeout handling when fetching calendar."""
@@ -509,21 +536,6 @@ class TestFernetFetch:
 
             assert fetch_response.status_code == 408
             assert "timeout" in fetch_response.json()["detail"].lower()
-
-    def test_fetch_http_error(self, httpx_mock):
-        """Test handling of HTTP errors when fetching calendar."""
-        key = Fernet.generate_key().decode()
-        calendar_url = "https://example.com/missing.ics"
-
-        # Mock 404
-        httpx_mock.add_response(url=calendar_url, status_code=404)
-
-        token = _generate_fernet_token(key, calendar_url)
-
-        with patch.dict(os.environ, {"FERNET_KEY": key}):
-            fetch_response = client.get(f"/fernet/{token}")
-
-            assert fetch_response.status_code == 404
 
     def test_fetch_empty_response(self, httpx_mock):
         """Test error handling for empty calendar content."""
@@ -555,7 +567,7 @@ class TestFernetFetch:
             fetch_response = client.get(f"/fernet/{token}")
 
             assert fetch_response.status_code == 400
-            assert "invalid" in fetch_response.json()["detail"].lower()
+            assert fetch_response.json()["detail"] == INVALID_ICS_DETAIL
 
     def test_fetch_size_limit(self, httpx_mock):
         """Test that oversized responses are rejected."""

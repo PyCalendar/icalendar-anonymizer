@@ -10,9 +10,20 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from icalendar_anonymizer.webapp.main import _credentials_to_header, app
+from icalendar_anonymizer.webapp import main
+from icalendar_anonymizer.webapp.main import (
+    ANONYMIZATION_FAILED_DETAIL,
+    DEPRECATION_DATES,
+    INVALID_ICS_DETAIL,
+    QUERY_DATA_GET_DEPRECATED_AT,
+    _credentials_to_header,
+    app,
+)
 
 client = TestClient(app)
+
+# RFC 9745: an "@" followed by the Unix time
+DEPRECATION_HEADER = f"@{int(QUERY_DATA_GET_DEPRECATED_AT.timestamp())}"
 
 # Sample valid ICS content
 VALID_ICS = """BEGIN:VCALENDAR
@@ -83,13 +94,6 @@ class TestAnonymizeEndpoint:
         assert response.status_code == 400
         assert "empty" in response.json()["detail"].lower()
 
-    def test_anonymize_invalid_ics(self):
-        """Test error handling for invalid ICS format."""
-        response = client.post("/anonymize", json={"ics": INVALID_ICS})
-
-        assert response.status_code == 400
-        assert "invalid" in response.json()["detail"].lower()
-
     def test_anonymize_whitespace_only(self):
         """Test error handling for whitespace-only input."""
         response = client.post("/anonymize", json={"ics": "   \n  \t  "})
@@ -126,16 +130,6 @@ class TestUploadEndpoint:
 
         assert response.status_code == 400
         assert "empty" in response.json()["detail"].lower()
-
-    def test_upload_invalid_file(self):
-        """Test error handling for invalid ICS file upload."""
-        file_content = INVALID_ICS.encode("utf-8")
-        files = {"file": ("invalid.ics", io.BytesIO(file_content), "text/calendar")}
-
-        response = client.post("/upload", files=files)
-
-        assert response.status_code == 400
-        assert "invalid" in response.json()["detail"].lower()
 
     def test_upload_large_file(self):
         """Test error handling for file exceeding size limit."""
@@ -221,6 +215,16 @@ class TestFetchEndpoint:
         content = response.content.decode("utf-8")
         assert "BEGIN:VCALENDAR" in content
         assert "Test Event" not in content
+
+    def test_fetch_valid_url_on_workers(self, workers_fetch):
+        """On Cloudflare Workers the calendar arrives through its fetch."""
+        workers_fetch.responses.append((200, {}, VALID_ICS.encode()))
+
+        response = client.get("/fetch?url=https://example.com/calendar.ics")
+
+        assert response.status_code == 200
+        assert "BEGIN:VCALENDAR" in response.text
+        assert "Test Event" not in response.text
 
     def test_fetch_latin1_url_decodes_correctly(self, httpx_mock):
         """Test fetching a Latin-1 encoded response decodes correctly."""
@@ -338,7 +342,7 @@ class TestFetchEndpoint:
         response = client.get(f"/fetch?url={test_url}")
 
         assert response.status_code == 400
-        assert "invalid" in response.json()["detail"].lower()
+        assert response.json()["detail"] == INVALID_ICS_DETAIL
 
     def test_fetch_large_response(self, httpx_mock):
         """Test handling of response exceeding size limit."""
@@ -453,6 +457,7 @@ class TestFetchAuth:
         response = client.get(f"/fetch?url={test_url}")
 
         assert response.status_code == 200
+        assert response.headers["deprecation"] == DEPRECATION_HEADER
 
     def test_post_basic_auth_sends_authorization_header(self, httpx_mock):
         test_url = "https://example.com/calendar.ics"
@@ -595,6 +600,59 @@ class TestSSRFProtection:
         response = client.get(f"/fetch?url={test_url}")
 
         assert response.status_code == 200
+
+
+class TestDeprecatedRoutes:
+    """Tests for the deprecated GET forms of /anonymized and /fetch."""
+
+    @pytest.mark.parametrize(
+        ("path", "params", "status"),
+        [
+            pytest.param("/anonymized", {"ics": VALID_ICS}, 200, id="anonymized-success"),
+            pytest.param("/anonymized", {}, 400, id="anonymized-error"),
+            pytest.param("/fetch", {"url": "http://localhost/x.ics"}, 400, id="fetch-error"),
+            pytest.param("/fetch", {}, 422, id="fetch-validation-error"),
+        ],
+    )
+    def test_get_form_sends_deprecation_header(self, path, params, status):
+        response = client.get(path, params=params)
+
+        assert response.status_code == status
+        assert response.headers["deprecation"] == DEPRECATION_HEADER
+
+    @pytest.mark.parametrize(
+        ("path", "request_kwargs"),
+        [
+            pytest.param("/anonymized", {"content": VALID_ICS}, id="anonymized"),
+            pytest.param("/fetch", {"json": {"url": "http://localhost/x.ics"}}, id="fetch"),
+        ],
+    )
+    def test_post_form_sends_no_deprecation_header(self, path, request_kwargs):
+        response = client.post(path, **request_kwargs)
+
+        assert "deprecation" not in response.headers
+
+    @pytest.mark.parametrize("path", ["/anonymized", "/fetch"])
+    def test_openapi_marks_only_the_get_form_deprecated(self, path):
+        operations = client.get("/openapi.json").json()["paths"][path]
+
+        assert operations["get"]["deprecated"] is True
+        assert "deprecated" not in operations["post"]
+
+    def test_operation_ids_are_unique_and_post_anonymized_keeps_its_own(self):
+        """Splitting /anonymized into two routes must not rename POST's operation."""
+        paths = client.get("/openapi.json").json()["paths"]
+        operation_ids = [op["operationId"] for ops in paths.values() for op in ops.values()]
+
+        assert len(operation_ids) == len(set(operation_ids))
+        assert paths["/anonymized"]["post"]["operationId"] == "anonymized_endpoint_anonymized_post"
+
+    def test_every_deprecated_route_has_a_deprecation_date(self):
+        deprecated_paths = {
+            route.path for route in app.routes if getattr(route, "deprecated", False)
+        }
+
+        assert deprecated_paths == set(DEPRECATION_DATES)
 
 
 class TestCORS:
@@ -872,3 +930,45 @@ class TestUploadWithConfig:
         content = response.content.decode()
         assert "Test Event" not in content
         assert "Test description" not in content
+
+
+# A personal string on a line the parser rejects, the kind of line an error used to quote
+PERSONAL_STRING = "Jane Secretname"
+MALFORMED_ICS_WITH_PERSONAL_DATA = f"""BEGIN:VCALENDAR
+{PERSONAL_STRING}, Keizersgracht 12
+END:VCALENDAR
+"""
+
+
+def _post_calendar(endpoint: str, ics: str) -> httpx.Response:
+    """Send calendar text to an input endpoint in the shape that endpoint takes."""
+    if endpoint in {"/upload", "/share"}:
+        files = {"file": ("calendar.ics", io.BytesIO(ics.encode()), "text/calendar")}
+        return client.post(endpoint, files=files)
+    if endpoint == "/anonymized":
+        return client.post(endpoint, content=ics.encode(), headers={"Content-Type": "text/plain"})
+    return client.post(endpoint, json={"ics": ics})
+
+
+@pytest.mark.parametrize("endpoint", ["/anonymize", "/upload", "/anonymized", "/share"])
+class TestErrorsDoNotEchoInput:
+    """Error details never quote the calendar, which holds the data being removed."""
+
+    def test_parse_error_detail_is_fixed(self, endpoint):
+        response = _post_calendar(endpoint, MALFORMED_ICS_WITH_PERSONAL_DATA)
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == INVALID_ICS_DETAIL
+        assert PERSONAL_STRING not in response.text
+
+    def test_anonymization_error_detail_is_fixed(self, endpoint, monkeypatch):
+        def failing_anonymize(*_args, **_kwargs):
+            raise ValueError(f"cannot handle {PERSONAL_STRING}")
+
+        monkeypatch.setattr(main, "anonymize", failing_anonymize)
+
+        response = _post_calendar(endpoint, VALID_ICS)
+
+        assert response.status_code == 500
+        assert response.json()["detail"] == ANONYMIZATION_FAILED_DETAIL
+        assert PERSONAL_STRING not in response.text

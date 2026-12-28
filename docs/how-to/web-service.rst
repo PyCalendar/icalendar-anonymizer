@@ -84,7 +84,8 @@ Paste Content
 Fetch from URL
     Enter a URL to fetch and anonymize a remote calendar.
     Subject to SSRF protection (see security considerations).
-    An Authentication dropdown offers None, Basic, and Bearer for password-protected feeds, calling ``POST /fetch`` instead of ``GET /fetch`` when credentials are set.
+    An Authentication dropdown offers None, Basic, and Bearer for password-protected feeds.
+    The tab always calls ``POST /fetch``, so neither the feed's address nor its credentials end up in a request URL. See :ref:`query-string-logging`.
 
 Advanced Options
 ----------------
@@ -175,12 +176,33 @@ If JavaScript is disabled, file upload still works via direct form submission to
 API Endpoints
 =============
 
+.. _query-string-logging:
+
+Keep calendar data out of request URLs
+--------------------------------------
+
+Web servers, reverse proxies, content delivery networks, and hosting platforms record the full URL of each request, query string included, in their access logs.
+Anything sent in a query string ends up in those logs, kept for days or longer, sometimes by services outside your control.
+
+Two endpoints accept user data in the query string, so this service deprecates both:
+
+- ``GET /anonymized`` takes the whole calendar in ``ics``.
+- ``GET /fetch`` takes the feed's address in ``url``. For a private calendar, that address contains the secret token that grants access to it.
+
+Use ``POST /anonymized`` and ``POST /fetch`` instead: they take the same input in the request body, which access logs don't record.
+The deprecated forms still work. The API docs at ``/docs`` mark them deprecated, and each of their responses carries a ``Deprecation`` header (:rfc:`9745`) with their deprecation date.
+The web interface sends calendars and feed addresses only in POST bodies.
+
 GET/POST /anonymized
 --------------------
 
 curl-friendly endpoint for scripting and testing. Returns raw ICS without JSON wrapper.
 
 **GET with query parameter**
+
+.. warning::
+
+    Deprecated, because the calendar ends up in access logs. Use the POST form. See :ref:`query-string-logging`.
 
 .. code-block:: http
 
@@ -229,13 +251,6 @@ Otherwise it falls back to the same UTF-8/Windows-1252/Latin-1 detection as the 
 
     # Pipe from stdin
     cat calendar.ics | curl -X POST --data-binary @- https://icalendar-anonymizer.com/anonymized
-
-    # GET with small test calendar (URL-encoded)
-    curl "https://icalendar-anonymizer.com/anonymized?ics=BEGIN:VCALENDAR%0AVERSION:2.0%0AEND:VCALENDAR"
-
-.. note::
-
-    GET requests have URL length limits (~2KB). Use POST for anything beyond tiny test calendars.
 
 POST /anonymize
 ---------------
@@ -363,6 +378,10 @@ GET /fetch
 
 Fetch an iCalendar file from a URL and anonymize it. Optionally configure per-field anonymization via query parameters.
 
+.. warning::
+
+    Deprecated, because the feed's address ends up in access logs. Use ``POST /fetch``. See :ref:`query-string-logging`.
+
 **Security Features**
 
 This endpoint includes SSRF (Server-Side Request Forgery) protection:
@@ -414,17 +433,7 @@ Otherwise it falls back to the same UTF-8/Windows-1252/Latin-1 detection as the 
 - ``Various HTTP status codes`` - Returns the actual HTTP status code from the upstream server (e.g., 404 Not Found, 500 Internal Server Error, 503 Service Unavailable)
 - ``500 Internal Server Error`` - Anonymization failed
 
-**Example with curl**
-
-.. code-block:: shell
-
-    # Basic fetch
-    curl "http://localhost:8000/fetch?url=https://example.com/calendar.ics" \
-      -o anonymized.ics
-
-    # With field configuration
-    curl "http://localhost:8000/fetch?url=https://example.com/calendar.ics&summary=keep&location=remove" \
-      -o anonymized.ics
+For curl examples, see ``POST /fetch``.
 
 **DNS Rebinding Protection**
 
@@ -433,6 +442,7 @@ Otherwise it falls back to the same UTF-8/Windows-1252/Latin-1 detection as the 
 - Connects to the validated address directly, without re-resolving it
 - Repeats resolve, validate, connect on each redirect hop
 
+On Cloudflare Workers, Cloudflare's own fetch makes the connection instead, as :doc:`/explanation/design` explains.
 See :issue:`70`.
 
 POST /fetch
@@ -483,10 +493,23 @@ Same shape as ``GET /fetch``: the anonymized calendar, served as ``text/calendar
 - ``413 Payload Too Large`` - Response exceeds 10 MB size limit
 - ``422 Unprocessable Entity`` - Invalid ``auth`` shape, such as a bearer token with a username, or invalid field config
 
-**Example with curl**
+**Examples with curl**
 
 .. code-block:: shell
 
+    # Basic fetch
+    curl -X POST http://localhost:8000/fetch \
+      -H "Content-Type: application/json" \
+      -d '{"url": "https://example.com/calendar.ics"}' \
+      -o anonymized.ics
+
+    # With field configuration
+    curl -X POST http://localhost:8000/fetch \
+      -H "Content-Type: application/json" \
+      -d '{"url": "https://example.com/calendar.ics", "config": {"summary": "keep", "location": "remove"}}' \
+      -o anonymized.ics
+
+    # With Basic authentication
     curl -X POST http://localhost:8000/fetch \
       -H "Content-Type: application/json" \
       -d '{"url": "https://example.com/calendar.ics", "auth": {"type": "basic", "username": "alice", "password": "secret"}}' \
@@ -633,6 +656,10 @@ Fetches the source the same way ``GET /fetch`` does, including its encoding dete
 - ``503 Service Unavailable`` - Fernet not configured (``FERNET_KEY`` not set)
 - ``Various HTTP status codes`` - Returns the actual HTTP status code from the upstream server
 
+The token hides the source URL, so a failed fetch returns ``Failed to fetch calendar`` as its ``detail`` and never names the URL or its host.
+Errors from the service's own timeout and size limit keep their messages, which name only the configured limit.
+A ``408`` or ``413`` sent by the source itself is a failed fetch like any other.
+
 **Example with curl**
 
 .. code-block:: shell
@@ -653,6 +680,7 @@ GET /s/{share_id}
 -----------------
 
 Retrieve a shared calendar by its ID (R2 static snapshot mode).
+A link stops working 30 days after someone creates it, even if storage still holds the file.
 
 **Request**
 
@@ -672,6 +700,8 @@ Retrieve a shared calendar by its ID (R2 static snapshot mode).
     BEGIN:VCALENDAR
     VERSION:2.0
     ...
+
+``max-age`` is one day at most, and shorter when the link expires sooner, so a cache never serves the file past its expiry.
 
 **Error Responses**
 
@@ -733,8 +763,10 @@ Common error scenarios:
 .. code-block:: json
 
     {
-      "detail": "Invalid ICS format: Expected BEGIN:VCALENDAR"
+      "detail": "Invalid ICS format: the input could not be parsed as an iCalendar file"
     }
+
+Error details never quote the submitted calendar, since it holds the personal data the service removes.
 
 **Empty Input**
 
@@ -757,7 +789,15 @@ Common error scenarios:
 .. code-block:: json
 
     {
-      "detail": "Failed to fetch URL: Connection timeout"
+      "detail": "Failed to fetch URL: [Errno 111] Connection refused"
+    }
+
+**Request Timeout**
+
+.. code-block:: json
+
+    {
+      "detail": "Request timeout after 10.0s"
     }
 
 CORS Configuration
@@ -962,7 +1002,7 @@ For high-traffic deployments:
 - Increase uvicorn workers: ``--workers 8``
 - Use multiple server instances behind a load balancer
 - Consider async worker pools for URL fetching
-- Implement caching for frequently accessed URLs (see `Issue #30 <https://github.com/pycalendar/icalendar-anonymizer/issues/30>`_)
+- Implement caching for frequently accessed URLs (see `Issue #30 <https://github.com/PyCalendar/icalendar-anonymizer/issues/30>`_)
 
 Troubleshooting
 ===============

@@ -433,6 +433,7 @@ Otherwise it falls back to the same UTF-8/Windows-1252/Latin-1 detection as the 
 - Connects to the validated address directly, without re-resolving it
 - Repeats resolve, validate, connect on each redirect hop
 
+On Cloudflare Workers, Cloudflare's own fetch makes the connection instead, as :doc:`/explanation/design` explains.
 See :issue:`70`.
 
 POST /fetch

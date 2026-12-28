@@ -211,6 +211,16 @@ class TestFetchEndpoint:
         assert "BEGIN:VCALENDAR" in content
         assert "Test Event" not in content
 
+    def test_fetch_valid_url_on_workers(self, workers_fetch):
+        """On Cloudflare Workers the calendar arrives through its fetch."""
+        workers_fetch.responses.append((200, {}, VALID_ICS.encode()))
+
+        response = client.get("/fetch?url=https://example.com/calendar.ics")
+
+        assert response.status_code == 200
+        assert "BEGIN:VCALENDAR" in response.text
+        assert "Test Event" not in response.text
+
     def test_fetch_latin1_url_decodes_correctly(self, httpx_mock):
         """Test fetching a Latin-1 encoded response decodes correctly."""
         test_url = "https://example.com/calendar.ics"

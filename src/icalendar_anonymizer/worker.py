@@ -13,9 +13,11 @@ import os
 
 from workers import WorkerEntrypoint
 
+from icalendar_anonymizer.webapp._runtime import WORKERS_ENV_VAR
+
 # Set environment marker before importing app to disable static file mounting
 # In Cloudflare Workers, static files are served via Assets, not FastAPI
-os.environ["CLOUDFLARE_WORKERS"] = "true"
+os.environ[WORKERS_ENV_VAR] = "true"
 
 # Imported at module level so the Workers startup snapshot includes it,
 # instead of every cold start importing it during a request

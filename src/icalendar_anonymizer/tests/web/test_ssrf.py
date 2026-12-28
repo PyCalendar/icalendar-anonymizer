@@ -451,6 +451,84 @@ class TestFetchWithPinnedRedirects:
         assert exc_info.value.status_code == 400
 
 
+class TestFetchOnWorkers:
+    """fetch_with_pinned_redirects() on Cloudflare Workers, through its fetch."""
+
+    async def test_sends_through_workers_fetch_without_resolving_dns(
+        self, monkeypatch, workers_fetch
+    ):
+        monkeypatch.setattr(_ssrf, "resolve_hostname", AsyncMock(side_effect=AssertionError))
+        workers_fetch.responses.append((200, {"Content-Type": "text/calendar"}, b"BEGIN"))
+
+        response = await _ssrf.fetch_with_pinned_redirects(
+            "https://example.com/a.ics", timeout=5.0, max_response_size=1024
+        )
+
+        assert response.status_code == 200
+        assert response.content == b"BEGIN"
+        assert workers_fetch.calls == [
+            ("https://example.com/a.ics", {"method": "GET", "headers": {}, "redirect": "manual"})
+        ]
+
+    async def test_follows_redirect_and_drops_headers_across_origins(self, workers_fetch):
+        workers_fetch.responses += [
+            (302, {"Location": "https://other.example/b"}, b""),
+            (200, {}, b"ok"),
+        ]
+
+        response = await _ssrf.fetch_with_pinned_redirects(
+            "https://example.com/a",
+            timeout=5.0,
+            max_response_size=1024,
+            headers={"Authorization": "Bearer should-not-leak"},
+        )
+
+        assert response.content == b"ok"
+        [(_, first_hop), (second_url, second_hop)] = workers_fetch.calls
+        assert first_hop["headers"] == {"Authorization": "Bearer should-not-leak"}
+        assert second_url == "https://other.example/b"
+        assert second_hop["headers"] == {}
+
+    async def test_redirect_to_private_ip_literal_is_blocked(self, workers_fetch):
+        workers_fetch.responses.append((302, {"Location": "http://169.254.169.254/"}, b""))
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _ssrf.fetch_with_pinned_redirects(
+                "https://example.com/a", timeout=5.0, max_response_size=1024
+            )
+
+        assert exc_info.value.status_code == 400
+        assert len(workers_fetch.calls) == 1
+
+    async def test_body_is_not_decoded_twice(self, workers_fetch):
+        # Cloudflare's fetch has already decompressed the body
+        workers_fetch.responses.append(
+            (200, {"Content-Encoding": "gzip", "Content-Length": "99"}, b"plain text")
+        )
+
+        response = await _ssrf.fetch_with_pinned_redirects(
+            "https://example.com/a", timeout=5.0, max_response_size=1024
+        )
+
+        assert response.content == b"plain text"
+        assert "content-encoding" not in response.headers
+
+    @pytest.mark.parametrize(
+        ("answer", "wait", "expected"),
+        [
+            (None, 0.01, httpx.TimeoutException),
+            (OSError("network unreachable"), 5.0, httpx.RequestError),
+        ],
+    )
+    async def test_failures_raise_httpx_errors(self, workers_fetch, answer, wait, expected):
+        workers_fetch.responses.append(answer)
+
+        with pytest.raises(expected):
+            await _ssrf.fetch_with_pinned_redirects(
+                "https://example.com/a", timeout=wait, max_response_size=1024
+            )
+
+
 class TestOrigin:
     """Tests for _origin()."""
 

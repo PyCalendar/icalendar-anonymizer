@@ -30,6 +30,7 @@ from icalendar_anonymizer._encoding import (
     decode_ics_bytes_with_declared_charset,
 )
 from icalendar_anonymizer.version import version
+from icalendar_anonymizer.webapp._runtime import on_cloudflare_workers
 from icalendar_anonymizer.webapp._ssrf import (
     FetchLimitError,
     fetch_with_pinned_redirects,
@@ -94,7 +95,7 @@ async def inject_r2_client(request: Request, call_next):
     r2_client = None
 
     # Check if running in Cloudflare Workers
-    if os.getenv("CLOUDFLARE_WORKERS"):
+    if on_cloudflare_workers():
         # Access env from ASGI scope (passed by worker.py via asgi.fetch)
         # Per Cloudflare docs: env is available directly at scope["env"]
         scope = request.scope
@@ -118,7 +119,7 @@ async def inject_r2_client(request: Request, call_next):
 
 # Static files directory (only used in local dev, not in Cloudflare Workers)
 # In Cloudflare Workers, static files are served via Assets, not FastAPI
-if not os.getenv("CLOUDFLARE_WORKERS"):
+if not on_cloudflare_workers():
     STATIC_DIR = Path(__file__).parent / "static"
 
     # Mount static files (for local dev/testing - Cloudflare Workers handles via Assets)
@@ -199,7 +200,7 @@ async def health(request: Request) -> HealthResponse:
     """
     # R2 is only truly enabled in Cloudflare Workers with real R2 bucket
     # Local dev uses MockR2Client which is in-memory and non-persistent
-    r2_enabled = bool(os.getenv("CLOUDFLARE_WORKERS"))
+    r2_enabled = on_cloudflare_workers()
     if r2_enabled and hasattr(request.state, "r2_client"):
         r2_enabled = request.state.r2_client is not None
 

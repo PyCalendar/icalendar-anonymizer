@@ -32,3 +32,7 @@ Why DNS is resolved, validated, and pinned on every redirect hop
 ================================================================
 
 :func:`icalendar_anonymizer.webapp._ssrf.fetch_with_pinned_redirects` resolves a hostname, validates every address it resolves to, and connects to that exact validated address, rather than validating a hostname and letting the underlying HTTP client resolve DNS again when it actually connects. Between those two steps, an attacker's own DNS record can change: a public address at validation time, and an internal one a moment later. Pinning the connection to the address that was actually checked closes that gap, and the whole sequence repeats independently on every redirect hop, since each hop is a new opportunity for the same rebinding to happen again.
+
+Python on Cloudflare Workers can't resolve DNS or open sockets, so the hosted service sends each hop through Cloudflare's own `fetch <https://developers.cloudflare.com/workers/runtime-apis/fetch/>`_ instead.
+Cloudflare resolves the name and refuses private, loopback, and link-local targets, and any address written as an IP literal, at connection time, which closes the same rebinding gap.
+The URL checks, the redirect limit, and the size limit still run on every hop.

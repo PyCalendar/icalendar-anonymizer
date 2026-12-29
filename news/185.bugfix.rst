@@ -1,0 +1,1 @@
+Fixed ``/health`` on the hosted service reporting version ``0.0.0dev0``: ``build.sh`` now generates ``_version.py`` (by building a wheel, which runs the hatch-vcs hook) before copying the source into ``python_modules/``, when the file is missing.

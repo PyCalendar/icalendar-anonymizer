@@ -4,6 +4,20 @@
 
 set -euxo pipefail
 
+# Generate _version.py if it is missing: this script copies the source tree
+# as-is, and without the file version.py falls back to 0.0.0dev0 on the
+# hosted service. Building a wheel runs the hatch-vcs hook that writes it;
+# the checkout needs full git history for the version to come from the tags.
+if [ ! -f src/icalendar_anonymizer/_version.py ]; then
+  if command -v uv >/dev/null 2>&1; then
+    uv build --wheel --out-dir "$(mktemp -d)"
+  elif python3 -c "import build" >/dev/null 2>&1; then
+    python3 -m build --wheel --outdir "$(mktemp -d)"
+  else
+    echo "warning: cannot generate _version.py (no uv or python -m build); /health will report 0.0.0dev0" >&2
+  fi
+fi
+
 # Remove previous build artifacts
 rm -rf python_modules/icalendar_anonymizer
 rm -rf src/icalendar_anonymizer/webapp/assets

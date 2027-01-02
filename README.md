@@ -5,7 +5,7 @@
 
 Part of the [Python Calendaring Ecosystem](https://pycal.org).
 
-Strip personal data from iCalendar files while preserving technical properties for bug reproduction.
+Strip personal data from iCalendar/.ics files while preserving technical properties for bug reproduction.
 
 Calendar bugs are hard to reproduce without actual calendar data, but people can't share their calendars publicly due to privacy concerns. This tool uses hash-based anonymization to remove sensitive information (names, emails, locations, descriptions) while keeping all date/time, recurrence, and timezone data intact.
 
